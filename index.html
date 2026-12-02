@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<title>시초라이브 | 한국 투자자를 위한 야간·선물 시세</title>
+<title>오늘장</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
@@ -33,9 +33,6 @@ const SYMBOLS = [
   { id:"000660", name:"SK하이닉스", sub:"000660", base:1273800, prev:1236700, dec:0, unit:"원", tv:"KRX:000660" },
   { id:"009150", name:"삼성전기", sub:"009150", base:949900, prev:915200, dec:0, unit:"원", tv:"KRX:009150" },
   { id:"005380", name:"현대차", sub:"005380", base:279700, prev:281900, dec:0, unit:"원", tv:"KRX:005380" },
-  { id:"042700", name:"한미반도체", sub:"042700", base:174300, prev:167900, dec:0, unit:"원", tv:"KRX:042700" },
-  { id:"066570", name:"LG전자", sub:"066570", base:153500, prev:154400, dec:0, unit:"원", tv:"KRX:066570" },
-  { id:"035420", name:"NAVER", sub:"035420", base:163800, prev:164100, dec:0, unit:"원", tv:"KRX:035420" },
   { id:"US10Y", name:"10년물 금리", sub:"US 10Y Yield", base:4.21, prev:4.17, dec:3, unit:"%", tv:"TVC:US10Y" },
   { id:"WTI", name:"WTI 유가", sub:"WTI Crude", base:71.84, prev:72.46, dec:2, unit:"$", tv:"NYMEX:CL1!" },
   { id:"USDKRW", name:"환율", sub:"USD/KRW", base:1323.6, prev:1327.6, dec:1, unit:"원", tv:"FX_IDC:USDKRW" },
@@ -233,7 +230,7 @@ function PredictCard({ quotes }) {
   );
 }
 
-const CHART_TABS = [["KOSPI", "코스피"], ["K200", "코스피200"], ["KOSDAQ", "코스닥"], ["005930", "삼성전자"], ["000660", "SK하이닉스"], ["009150", "삼성전기"], ["005380", "현대차"], ["042700", "한미반도체"], ["066570", "LG전자"], ["035420", "NAVER"]];
+const CHART_TABS = [["KOSPI", "코스피"], ["K200", "코스피200"], ["KOSDAQ", "코스닥"]];
 const kst = t => { const d = new Date((t + 9 * 3600) * 1000), p2 = n => String(n).padStart(2, "0"); return { h: d.getUTCHours(), m: d.getUTCMinutes(), hm: p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes()), md: p2(d.getUTCMonth() + 1) + "/" + p2(d.getUTCDate()) }; };
 function IndexChartPanel() {
   const [id, setId] = useState("KOSPI"), [rng, setRng] = useState("1d");
@@ -286,6 +283,8 @@ function IndexChartPanel() {
       setHover(bd <= 2 ? best : null);
     };
     const hb = hover || last, hk = kst(hb.t), nm = CHART_TABS.find(t => t[0] === id)[1];
+    const day = { o: bars[0].o, h: Math.max(...bars.map(b => b.h)), l: Math.min(...bars.map(b => b.l)), c: price };
+    const show = hover ? hb : day;
     body = (
       <div>
         <div className="flex flex-wrap items-end justify-between gap-2 mb-2">
@@ -299,11 +298,12 @@ function IndexChartPanel() {
           </div>
         </div>
         <div className="flex flex-wrap gap-x-4 text-xs tabular-nums mb-2 text-slate-300">
-          <span><span className="text-slate-500 mr-1">시간</span>{(rng === "1d" ? "" : hk.md + " ") + hk.hm}</span>
-          <span><span className="text-slate-500 mr-1">시</span>{fmt(hb.o, 2)}</span>
-          <span><span className="text-slate-500 mr-1">고</span><span style={{ color: UP }}>{fmt(hb.h, 2)}</span></span>
-          <span><span className="text-slate-500 mr-1">저</span><span style={{ color: DOWN }}>{fmt(hb.l, 2)}</span></span>
-          <span><span className="text-slate-500 mr-1">종</span>{fmt(hb.c, 2)}</span>
+          <span className="text-slate-500">{hover ? "이 봉" : (rng === "1d" ? "오늘" : "5일")}</span>
+          {hover && <span><span className="text-slate-500 mr-1">시간</span>{(rng === "1d" ? "" : hk.md + " ") + hk.hm}</span>}
+          <span><span className="text-slate-500 mr-1">시</span>{fmt(show.o, 2)}</span>
+          <span><span className="text-slate-500 mr-1">고</span><span style={{ color: UP }}>{fmt(show.h, 2)}</span></span>
+          <span><span className="text-slate-500 mr-1">저</span><span style={{ color: DOWN }}>{fmt(show.l, 2)}</span></span>
+          <span><span className="text-slate-500 mr-1">종</span>{fmt(show.c, 2)}</span>
         </div>
         <div ref={wrapRef} className="w-full">
           <svg ref={svgRef} width={w} height={H} viewBox={`0 0 ${w} ${H}`} style={{ display: "block", touchAction: "pan-y" }} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)}>
@@ -323,7 +323,7 @@ function IndexChartPanel() {
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
       <div className="flex flex-wrap items-center gap-2 mb-3">
-        <div className="font-semibold mr-2">차트 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">야후 파이낸스 · 5초 갱신</span></div>
+        <div className="font-semibold mr-2">코스피 차트 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">야후 파이낸스 · 5초 갱신</span></div>
         {CHART_TABS.map(([k, n]) => tab(k, n, id === k, () => setId(k)))}
         <span className="text-slate-700">|</span>
         {[["1d", "오늘"], ["5d", "5일"]].map(([k, n]) => tab(k, n, rng === k, () => setRng(k)))}
@@ -392,9 +392,9 @@ function FlowsPanel() {
       try { const j = await (await fetch("/api/flows")).json(); if (j.error) setErr(j.error); else { setD(j); setErr(null); } }
       catch (e) { setErr("서버 연결 실패"); }
     };
-    load(); const t = setInterval(load, 300000); return () => clearInterval(t);
+    load(); const t = setInterval(load, 60000); return () => clearInterval(t);
   }, []);
-  const names = { "005930": "삼성전자", "000660": "SK하이닉스", "009150": "삼성전기", "005380": "현대차", "042700": "한미반도체", "066570": "LG전자", "035420": "NAVER" };
+  const names = { "005930": "삼성전자", "000660": "SK하이닉스", "009150": "삼성전기", "005380": "현대차" };
   const n = v => <span className="tabular-nums" style={{ color: colorOf(v) }}>{v > 0 ? "+" : ""}{v.toLocaleString("ko-KR")}</span>;
   const sum = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
   const dt = x => x ? x.slice(4, 6) + "/" + x.slice(6, 8) : "-";
@@ -421,8 +421,7 @@ function FlowsPanel() {
 const USD_IDS = ["EWY"]; // 미국 상장 ETF를 추종하는 상품은 원화 환산 없이 달러로 표시
 const PERP_CARDS = [
   { id: "005930", name: "삼성전자 선물" }, { id: "000660", name: "SK하이닉스 선물" }, { id: "005380", name: "현대차 선물" },
-  { id: "009150", name: "삼성전기 선물" }, { id: "042700", name: "한미반도체 선물" }, { id: "066570", name: "LG전자 선물" },
-  { id: "035420", name: "NAVER 선물" }, { id: "EWY", name: "EWY 선물", sub: "한국 ETF" },
+  { id: "009150", name: "삼성전기 선물" }, { id: "EWY", name: "EWY 선물", sub: "한국 ETF" },
 ];
 const GRID_IDS = ["US10Y", "WTI", "USDKRW", "EWY", "NQ", "SOX", "KOSPI", "K200F"]; // 위쪽 카드 순서 (한국 종목 현물 카드는 숨김)
 function PerpCard({ p, item, fx, spot, hist }) {
@@ -541,7 +540,7 @@ function App() {
   return (
     <div className="max-w-7xl mx-auto p-3 sm:p-5 space-y-4">
       <header className="flex items-center justify-between">
-        <div className="text-lg sm:text-xl font-extrabold tracking-tight">시초<span className="text-emerald-400">라이브</span></div>
+        <div className="text-lg sm:text-xl font-extrabold tracking-tight">오늘<span className="text-emerald-400">장</span></div>
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400"><span className="live-dot w-1.5 h-1.5 rounded-full bg-emerald-400" />장중 실시간 (LIVE)</span>
           <button onClick={loadNews} className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border border-slate-700 hover:bg-slate-800"><Icon d={ICON_REFRESH} size={13} cls={spin ? "spin" : ""} />새로고침</button>

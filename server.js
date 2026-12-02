@@ -1,4 +1,4 @@
-// KOSPI LAB LITE - 실시간 시세/뉴스 서버 (Node 18+, 의존성 없음)
+// 오늘장 - 실시간 시세/뉴스 서버 (Node 18+, 의존성 없음)
 // 실행: node server.js  →  http://localhost:3000
 // (선택) 네이버 뉴스: NAVER_ID=xxx NAVER_SECRET=yyy node server.js
 const http = require("http"), fs = require("fs"), path = require("path");
@@ -9,7 +9,7 @@ const UA = { headers: { "User-Agent": "Mozilla/5.0" } };
 
 // 카드 id → 야후 파이낸스 심볼 (증권사 API로 바꾸려면 fetchQuote만 교체)
 const MAP = { K200F: "^KS200", KOSPI: "^KS11", "005930": "005930.KS", "000660": "000660.KS",
-  "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS", US10Y: "^TNX", WTI: "CL=F", USDKRW: "KRW=X",
+  "009150": "009150.KS", "005380": "005380.KS", US10Y: "^TNX", WTI: "CL=F", USDKRW: "KRW=X",
   EWY: "EWY", NQ: "NQ=F", SOX: "^SOX" };
 
 async function fetchQuote(sym) {
@@ -22,7 +22,7 @@ async function fetchQuote(sym) {
 
 // ===== 한국투자증권(KIS) 종목별 투자자 수급 (개인용) =====
 const KIS = "https://openapi.koreainvestment.com:9443";
-const FLOW_CODES = ["005930", "000660", "009150", "005380", "042700", "066570", "035420"];
+const FLOW_CODES = ["005930", "000660", "009150", "005380"];
 let tok = null;
 async function kisToken() {
   if (tok && tok.exp > Date.now()) return tok.v;
@@ -33,8 +33,8 @@ async function kisToken() {
   tok = { v: j.access_token, exp: Date.now() + (j.expires_in ? j.expires_in * 1000 : 86400000) - 600000 };
   return tok.v;
 }
-async function flows() {
-  if (!hasKis()) return flowsNaver();
+const newest = l => (Array.isArray(l) && l.length ? String(l[0].date) : "");
+async function flowsKis() {
   const t = await kisToken(), out = {};
   for (const code of FLOW_CODES) {
     const r = await fetch(`${KIS}/uapi/domestic-stock/v1/quotations/inquire-investor?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=${code}`, {
@@ -42,9 +42,24 @@ async function flows() {
         appsecret: process.env.KIS_APPSECRET, tr_id: "FHKST01010900", custtype: "P" } });
     const j = await r.json();
     out[code] = j.rt_cd === "0" && Array.isArray(j.output)
-      ? j.output.slice(0, 5).map(x => ({ date: x.stck_bsop_date, prsn: +x.prsn_ntby_qty, frgn: +x.frgn_ntby_qty, orgn: +x.orgn_ntby_qty }))
+      ? j.output.filter(x => x.stck_bsop_date && String(x.prsn_ntby_qty).trim() !== "" && String(x.frgn_ntby_qty).trim() !== "")
+          .map(x => ({ date: x.stck_bsop_date, prsn: +x.prsn_ntby_qty, frgn: +x.frgn_ntby_qty, orgn: +x.orgn_ntby_qty }))
+          .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5)
       : { error: j.msg1 || "조회 실패" };
     await new Promise(r => setTimeout(r, 250));
+  }
+  return out;
+}
+async function flows() {
+  if (!hasKis()) return flowsNaver();
+  let k = {};
+  try { k = await flowsKis(); } catch (e) { k = {}; }
+  // KIS에 오늘 값이 아직 없으면 네이버 값이 더 최신인 종목만 네이버로 바꿔요
+  const nv = await flowsNaver();
+  const out = {};
+  for (const code of FLOW_CODES) {
+    const a = k[code], b = nv[code];
+    out[code] = Array.isArray(a) && a.length && !(Array.isArray(b) && newest(b) > newest(a)) ? a : (Array.isArray(b) ? b : (a || b));
   }
   return out;
 }
@@ -75,7 +90,7 @@ async function kisGet(p, trId, params) {
     authorization: "Bearer " + t, appkey: process.env.KIS_APPKEY, appsecret: process.env.KIS_APPSECRET, tr_id: trId, custtype: "P" } });
   return r.json();
 }
-const KIS_STOCKS = new Set(["005930", "000660", "009150", "005380", "042700", "066570", "035420"]);
+const KIS_STOCKS = new Set(["005930", "000660", "009150", "005380"]);
 const KIS_INDEX = { KOSPI: "0001", K200F: "2001" };
 const signedChg = (mag, sign) => (["4", "5"].includes(String(sign)) ? -Math.abs(+mag) : Math.abs(+mag)); // 4 하한 · 5 하락
 async function kisQuote(id) {
@@ -160,15 +175,24 @@ async function mflows() {
 }
 async function flowsNaver() {
   const out = {};
+  const conv = x => ({ date: String(x.bizdate || "").replace(/-/g, ""), prsn: nnum(x.individualPureBuyQuant), frgn: nnum(x.foreignerPureBuyQuant), orgn: nnum(x.organPureBuyQuant) });
   for (const code of FLOW_CODES) {
+    const rows = [], notes = [];
+    // 1) 종목 종합 화면: 오늘 잠정치까지 들어있는 경우가 많아요
+    try {
+      const j = await naverJson("/api/stock/" + code + "/integration");
+      const a = j.dealTrendInfos || j.dealTrendInfo || [];
+      if (Array.isArray(a)) rows.push(...a.map(conv)); else notes.push("integration 구조 다름");
+    } catch (e) { notes.push("integration " + String(e.message || e).slice(0, 40)); }
+    // 2) 일자별 매매동향
     try {
       const j = await naverJson("/api/stock/" + code + "/trend");
-      const rows = Array.isArray(j) ? j : (j.trends || j.items || []);
-      if (!rows.length) throw new Error("일자별 데이터가 없어요" + (!Array.isArray(j) ? " (받은 항목: " + Object.keys(j).slice(0, 8).join(", ") + ")" : ""));
-      const list = rows.slice(0, 5).map(x => ({ date: String(x.bizdate), prsn: nnum(x.individualPureBuyQuant), frgn: nnum(x.foreignerPureBuyQuant), orgn: nnum(x.organPureBuyQuant) }));
-      if (list.some(r => !isFinite(r.frgn) || !isFinite(r.orgn) || !isFinite(r.prsn))) throw new Error("필드를 읽지 못했어요 (받은 항목: " + Object.keys(rows[0]).slice(0, 10).join(", ") + ")");
-      out[code] = list;
-    } catch (e) { out[code] = { error: "네이버: " + String(e.message || e).slice(0, 140) }; }
+      const a = Array.isArray(j) ? j : (j.trends || j.items || []);
+      rows.push(...a.map(conv));
+    } catch (e) { notes.push("trend " + String(e.message || e).slice(0, 40)); }
+    const seen = new Set(), list = rows.filter(r => r.date && isFinite(r.prsn) && isFinite(r.frgn) && isFinite(r.orgn) && !seen.has(r.date) && seen.add(r.date))
+      .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+    out[code] = list.length ? list : { error: "네이버: 수급 데이터를 읽지 못했어요 (" + notes.join(" / ") + ")" };
   }
   return out;
 }
@@ -190,34 +214,44 @@ const PERP = {
   "000660": ["SKHYNIXUSDT", /^SKHYNIX/i],
   "005380": ["HYUNDAIUSDT", /^HYUNDAI/i],
   "009150": [null, /^(SEMCO|SAMSUNGEM|SAMSUNGELEC|SAMSUNGELMECH)/i], // 삼성전기: 바이낸스 상품 목록에서 이름으로 자동 검색
-  "042700": ["HANMIUSDT", /^HANMI/i],
-  "066570": ["LGELECTRONICSUSDT", /^LGELECTRONICS/i],
-  "035420": ["NAVERUSDT", /^NAVER/i],
   EWY: ["EWYUSDT", /^EWY/i]
 };
-async function binanceSymbols() {
-  const j = await (await fetch("https://fapi.binance.com/fapi/v1/exchangeInfo", UA)).json();
-  return (j.symbols || []).filter(x => x.status === "TRADING" && x.quoteAsset === "USDT").map(x => x.symbol);
+// 바이낸스는 요청이 너무 많으면 IP를 잠깐 차단해요. 그래서 "전체 시세를 한 번에" 받아서 3초 동안 재사용하고,
+// 차단되면 풀릴 때까지 기다렸다가 다시 시도해요 (그동안은 Bybit 값).
+let bnBanUntil = 0;
+async function binanceAll() {
+  const r = await fetch("https://fapi.binance.com/fapi/v1/ticker/24hr", UA);
+  const txt = await r.text();
+  let j; try { j = JSON.parse(txt); } catch (e) { j = null; }
+  if (!r.ok || !Array.isArray(j)) {
+    const msg = (j && j.msg) || txt.slice(0, 100) || ("HTTP " + r.status);
+    const m = /banned until (\d+)/.exec(msg);
+    if (m) bnBanUntil = +m[1]; else if (r.status === 418 || r.status === 429) bnBanUntil = Date.now() + 120000;
+    if (r.status === 451) throw new Error("이 서버 위치(나라)에서는 바이낸스 접속이 막혀 있어요");
+    throw new Error(msg);
+  }
+  return j;
 }
 async function perps() {
   const items = {}, errors = [];
-  let all = [];
-  try { all = await cached("bn-symbols", 600000, binanceSymbols); }
-  catch (e) { errors.push("Binance 상품 목록: " + String(e.message || e).slice(0, 80)); }
-  const target = {};
-  for (const [id, [sym, re]] of Object.entries(PERP)) target[id] = sym || all.find(x => re.test(x)) || null;
-  await Promise.allSettled(Object.entries(target).filter(([, sym]) => sym).map(async ([id, sym]) => {
-    try {
-      const r = await fetch("https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=" + sym, UA);
-      const j = await r.json();
-      if (!j.lastPrice) throw new Error(j.msg || "응답 없음 (" + r.status + ")");
-      items[id] = { src: "Binance", symbol: sym, price: +j.lastPrice, pct: +j.priceChangePercent };
-    } catch (e) { errors.push("Binance " + sym + ": " + String(e.message || e).slice(0, 60)); }
-  }));
+  let all = [], tick = null;
+  if (Date.now() < bnBanUntil) {
+    errors.push("바이낸스가 이 서버 IP를 잠시 차단했어요. " + Math.ceil((bnBanUntil - Date.now()) / 60000) + "분 뒤 자동으로 다시 시도해요 (그동안은 Bybit 값)");
+  } else {
+    try { tick = await cached("bn-all", 3000, binanceAll); } catch (e) { errors.push("Binance: " + String(e.message || e).slice(0, 140)); }
+  }
+  if (tick) {
+    all = tick.filter(x => /USDT$/.test(x.symbol)).map(x => x.symbol);
+    for (const [id, [sym, re]] of Object.entries(PERP)) {
+      const name = sym || all.find(x => re.test(x));
+      const t = name && tick.find(x => x.symbol === name);
+      if (t && +t.lastPrice > 0) items[id] = { src: "Binance", symbol: name, price: +t.lastPrice, pct: +t.priceChangePercent };
+    }
+  }
   const missing = Object.keys(PERP).filter(id => !items[id]);
   if (missing.length) {
     try {
-      const j = await (await fetch("https://api.bybit.com/v5/market/tickers?category=linear", UA)).json();
+      const j = await cached("bybit-all", 3000, async () => (await fetch("https://api.bybit.com/v5/market/tickers?category=linear", UA)).json());
       const list = (j.result && j.result.list) || [];
       if (!list.length) errors.push("Bybit: " + (j.retMsg || "응답 없음"));
       for (const id of missing) {
@@ -226,13 +260,12 @@ async function perps() {
       }
     } catch (e) { errors.push("Bybit: " + String(e.message || e).slice(0, 80)); }
   }
-  // 삼성전기 등을 못 찾았을 때 어떤 심볼이 있는지 화면에 보여주기 위한 후보 목록
-  const candidates = all.filter(x => /SAMSUNG|SEMCO|KORU|KOSPI|KOREA|HANMI|LGELEC|NAVER|KODEX/i.test(x));
+  const candidates = all.filter(x => /SAMSUNG|SEMCO|KORU|KOSPI|KOREA/i.test(x));
   return { items, errors, candidates };
 }
 
 // ===== 차트 데이터 (야후 파이낸스 분봉) =====
-const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11", "005930": "005930.KS", "000660": "000660.KS", "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS" };
+const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11" };
 async function chartData(id, range) {
   const [interval, rng] = range === "5d" ? ["15m", "5d"] : ["5m", "1d"];
   const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(CHART_MAP[id])}?interval=${interval}&range=${rng}`, UA);
@@ -298,7 +331,18 @@ async function news() {
   return items.slice(0, 5).map(i => ({ ...i, time: ago(i.date) }));
 }
 
+// 인터넷에 올릴 때를 위한 비밀번호: 환경변수 SITE_PASSWORD 를 설정하면 접속 시 비밀번호 창이 떠요 (아이디는 아무거나).
+const crypto = require("crypto");
+const sha = v => crypto.createHash("sha256").update(String(v)).digest();
+function authorized(req) {
+  const pw = process.env.SITE_PASSWORD;
+  if (!pw) return true; // 설정 안 하면 누구나 접속 (내 컴퓨터에서만 쓸 때)
+  const b64 = (req.headers.authorization || "").split(" ")[1] || "";
+  const given = Buffer.from(b64, "base64").toString().split(":").slice(1).join(":");
+  return crypto.timingSafeEqual(sha(given), sha(pw));
+}
 http.createServer(async (req, res) => {
+  if (!authorized(req)) { res.writeHead(401, { "WWW-Authenticate": 'Basic realm="Private"', "Content-Type": "text/plain; charset=utf-8" }); return res.end("비밀번호가 필요해요"); }
   const send = (code, type, body) => { res.writeHead(code, { "Content-Type": type + "; charset=utf-8" }); res.end(body); };
   try {
     if (req.url.startsWith("/api/chart")) {
