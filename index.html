@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>KOSPI LAB LITE</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{background:#070b14;color:#e2e8f0;font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;margin:0}
+@keyframes fu{0%{background:rgba(239,68,68,.35)}100%{background:transparent}}
+@keyframes fd{0%{background:rgba(59,130,246,.35)}100%{background:transparent}}
+.f-up{animation:fu .9s ease-out}.f-down{animation:fd .9s ease-out}
+@keyframes pulse2{50%{opacity:.35}}.live-dot{animation:pulse2 1.4s infinite}
+@keyframes spin{to{transform:rotate(360deg)}}.spin{animation:spin .8s linear}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useMemo } = React;
+const UP = "#EF4444", DOWN = "#3B82F6", FLAT = "#94a3b8";
+
+/* ============ 1. 종목 설정 ============ */
+const SYMBOLS = [
+  { id:"K200F", name:"코스피 200", sub:"KOSPI 200 지수", base:826.7, prev:809.7, dec:2, unit:"", tv:"KRX:K200F1!" },
+  { id:"KOSPI", name:"코스피", sub:"KOSPI", base:5328.8, prev:5219.4, dec:2, unit:"", tv:"KRX:KOSPI" },
+  { id:"005930", name:"삼성전자", sub:"005930", base:193800, prev:191700, dec:0, unit:"원", tv:"KRX:005930" },
+  { id:"000660", name:"SK하이닉스", sub:"000660", base:1273800, prev:1236700, dec:0, unit:"원", tv:"KRX:000660" },
+  { id:"009150", name:"삼성전기", sub:"009150", base:949900, prev:915200, dec:0, unit:"원", tv:"KRX:009150" },
+  { id:"005380", name:"현대차", sub:"005380", base:279700, prev:281900, dec:0, unit:"원", tv:"KRX:005380" },
+  { id:"US10Y", name:"10년물 금리", sub:"US 10Y Yield", base:4.21, prev:4.17, dec:3, unit:"%", tv:"TVC:US10Y" },
+  { id:"WTI", name:"WTI 유가", sub:"WTI Crude", base:71.84, prev:72.46, dec:2, unit:"$", tv:"NYMEX:CL1!" },
+  { id:"USDKRW", name:"환율", sub:"USD/KRW", base:1323.6, prev:1327.6, dec:1, unit:"원", tv:"FX_IDC:USDKRW" },
+  { id:"EWY", name:"EWY", sub:"한국 ETF(미국)", base:90, prev:89, dec:2, unit:"$", tv:"AMEX:EWY" },
+  { id:"NQ", name:"나스닥 선물", sub:"Nasdaq 100 Fut.", base:21000, prev:20900, dec:2, unit:"", tv:"CME_MINI:NQ1!" },
+  { id:"SOX", name:"필라델피아 반도체", sub:"SOX", base:5200, prev:5150, dec:2, unit:"", tv:"NASDAQ:SOX" },
+];
+
+/* ============ 2. 데이터 제공자 (여기만 교체하면 실시간 연동) ============
+ * 인터페이스: provider.subscribe(onTick) -> unsubscribe
+ *   onTick({ id, price, time })
+ * 실서비스: 아래 createMockProvider 대신 createWebSocketProvider(예: KIS Open API,
+ * 키움, Finnhub, Twelve Data 등)를 작성해 같은 형태로 onTick을 호출하세요.
+ * API 키는 브라우저에 두지 말고 백엔드 프록시(서버리스 함수 등)를 거치세요.
+ */
+function createMockProvider(intervalMs = 3000) {
+  const price = Object.fromEntries(SYMBOLS.map(s => [s.id, s.base]));
+  return {
+    subscribe(onTick) {
+      const t = setInterval(() => {
+        SYMBOLS.forEach(s => {
+          const vol = s.dec === 3 ? 0.004 : s.dec >= 2 && s.base < 1000 ? 0.0012 : 0.0008;
+          price[s.id] = +(price[s.id] * (1 + (Math.random() - 0.48) * vol * 2)).toFixed(s.dec);
+          onTick({ id: s.id, price: price[s.id], time: Date.now() });
+        });
+      }, intervalMs);
+      return () => clearInterval(t);
+    },
+  };
+}
+/* 예시(미구현) — 실제 연동 뼈대
+function createWebSocketProvider(url) {
+  return { subscribe(onTick) {
+    const ws = new WebSocket(url);
+    ws.onmessage = e => { const m = JSON.parse(e.data); onTick({ id:m.symbol, price:m.price, time:m.ts }); };
+    return () => ws.close();
+  }};
+}
+*/
+
+/* ============ 3. 뉴스 제공자 (네이버 뉴스 API 교체 지점) ============
+ * 네이버 검색 API(/v1/search/news.json)는 CORS/키 보호 때문에 서버 경유 필요:
+ *   fetch("/api/news?query=코스피") -> [{category, headline, impact, time, url}]
+ * AI 한 줄 요약/영향 코멘트는 서버에서 Claude API로 생성해 같은 형태로 내려주면 됩니다.
+ */
+const MOCK_NEWS = [
+  { category:"금리/매크로", headline:"연준 위원들 \"추가 인하는 인플레 둔화 확인 후\"…12월 FOMC 동결 가능성 부각", impact:"미 국채금리 상승 압력, 성장주·외국인 수급에 단기 부담", time:"방금 전", url:"#" },
+  { category:"지정학", headline:"미국·이란 핵협상 재개 난항…호르무즈 긴장에 WTI 장중 변동성 확대", impact:"유가 반등 시 정유·항공 희비 교차, 원/달러 환율 변동성 주의", time:"4분 전", url:"#" },
+  { category:"반도체", headline:"SK하이닉스, HBM4 공급 확대 기대…엔비디아 차기 가속기 물량 선점", impact:"AI 반도체 대장주 강세 지속, 코스피 상승 견인 요인", time:"11분 전", url:"#" },
+  { category:"지정학", headline:"러시아·우크라이나 휴전안 논의 재점화…유럽 증시 리스크온 분위기", impact:"위험자산 선호 개선, 방산주는 차익실현 매물 출회 가능", time:"23분 전", url:"#" },
+  { category:"수급", headline:"외국인 코스피 3거래일 연속 순매수…삼성전기 등 AI 기판주에 자금 집중", impact:"대형 IT 중심 수급 개선, 환율 안정 시 매수세 이어질 전망", time:"38분 전", url:"#" },
+];
+async function fetchNews() { try { return await (await fetch("/api/news")).json(); } catch (e) { return []; } }
+
+/* ============ 유틸 ============ */
+const fmt = (v, d) => v.toLocaleString("ko-KR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const colorOf = n => (n > 0 ? UP : n < 0 ? DOWN : FLAT);
+const sign = n => (n > 0 ? "▲" : n < 0 ? "▼" : "-");
+function seedHistory(s) { // 09:00부터 분봉 시뮬레이션
+  const n = 60, out = []; let p = s.prev;
+  for (let i = 0; i < n; i++) {
+    const target = s.prev + (s.base - s.prev) * (i / (n - 1));
+    p = p + (target - p) * 0.25 + p * (Math.random() - 0.5) * 0.0016;
+    out.push(+p.toFixed(s.dec));
+  }
+  out[n - 1] = s.base; return out;
+}
+
+/* ============ 컴포넌트 ============ */
+const Icon = ({ d, size = 16, cls = "" }) => (
+  <svg className={cls} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
+);
+const ICON_REFRESH = "M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5";
+const ICON_LINK = "M14 3h7v7M10 14 21 3M21 14v7H3V3h7";
+
+function Sparkline({ data, color, w = 120, h = 32 }) {
+  const min = Math.min(...data), max = Math.max(...data), r = max - min || 1;
+  const pts = data.map((v, i) => `${(i / (data.length - 1)) * w},${h - 2 - ((v - min) / r) * (h - 4)}`).join(" ");
+  return <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-8" preserveAspectRatio="none"><polyline points={pts} fill="none" stroke={color} strokeWidth="1.5" vectorEffect="non-scaling-stroke" /></svg>;
+}
+
+function QuoteCard({ s, q, flash, active, onClick }) {
+  const chg = q.price - q.prev, pct = (chg / q.prev) * 100, c = colorOf(chg);
+  return (
+    <button onClick={onClick} className={`text-left rounded-xl p-3 border transition ${active ? "border-slate-400 bg-slate-700/60" : "border-slate-800 bg-slate-900 hover:bg-slate-800"}`}>
+      <div className="text-[11px] text-slate-400 truncate">{s.name} <span className="text-slate-600">{s.sub}</span></div>
+      <div key={flash.k} className={`mt-1 rounded px-1 -mx-1 ${flash.d ? "f-" + flash.d : ""}`}>
+        <span className="text-lg font-bold tabular-nums" style={{ color: c }}>{fmt(q.price, s.dec)}</span>
+        <span className="text-xs text-slate-400 ml-0.5">{s.unit}</span>
+      </div>
+      <div className="text-xs tabular-nums" style={{ color: c }}>{sign(chg)} {fmt(Math.abs(chg), s.dec)} ({pct > 0 ? "+" : ""}{pct.toFixed(2)}%)</div>
+      <div className="mt-1"><Sparkline data={q.hist} color={c} /></div>
+    </button>
+  );
+}
+
+/* 메인 차트 — 나중에 TradingView 위젯으로 교체:
+ *  <TradingViewChart symbol={s.tv} /> (아래 주석 참고) */
+function MainChart({ s, q }) {
+  const W = 800, H = 300, data = q.hist;
+  const min = Math.min(...data, q.prev), max = Math.max(...data, q.prev), pad = (max - min) * 0.1 || 1;
+  const lo = min - pad, hi = max + pad;
+  const x = i => (i / (data.length - 1)) * W, y = v => H - ((v - lo) / (hi - lo)) * H;
+  const chg = q.price - q.prev, c = colorOf(chg), pct = (chg / q.prev) * 100;
+  const line = data.map((v, i) => `${x(i)},${y(v)}`).join(" ");
+  const times = ["장 시작","","","","","","현재"];
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
+        <div>
+          <div className="text-sm text-slate-400">{s.name} · {s.sub} · 1분봉</div>
+          <div className="text-3xl font-bold tabular-nums" style={{ color: c }}>{fmt(q.price, s.dec)}<span className="text-base ml-1 text-slate-400">{s.unit}</span></div>
+        </div>
+        <div className="text-right tabular-nums" style={{ color: c }}>
+          <div className="text-lg">{sign(chg)} {fmt(Math.abs(chg), s.dec)}</div>
+          <div className="text-sm">{pct > 0 ? "+" : ""}{pct.toFixed(2)}%</div>
+        </div>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-56 sm:h-72" preserveAspectRatio="none">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={c} stopOpacity=".3" /><stop offset="100%" stopColor={c} stopOpacity="0" /></linearGradient></defs>
+        {[0.25, 0.5, 0.75].map(r => <line key={r} x1="0" x2={W} y1={H * r} y2={H * r} stroke="#1e293b" vectorEffect="non-scaling-stroke" />)}
+        <line x1="0" x2={W} y1={y(q.prev)} y2={y(q.prev)} stroke="#64748b" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+        <polygon points={`0,${H} ${line} ${W},${H}`} fill="url(#g)" />
+        <polyline points={line} fill="none" stroke={c} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <div className="flex justify-between text-[11px] text-slate-500 mt-1">{times.map(t => <span key={t}>{t}</span>)}</div>
+      {/^\d{6}$/.test(s.id) && (
+        <a href={"https://finance.naver.com/item/frgn.naver?code=" + s.id} target="_blank" rel="noreferrer" className="inline-block mt-3 text-xs px-3 py-1.5 rounded-full border border-slate-700 text-slate-300 hover:bg-slate-800">외국인·기관 매매동향 보기 (네이버 증권) ↗</a>
+      )}
+      <div className="mt-2 text-[11px] text-slate-500">점선: 전일 종가 {fmt(q.prev, s.dec)} · 고 {fmt(Math.max(...data), s.dec)} · 저 {fmt(Math.min(...data), s.dec)}</div>
+      {/* TradingView 교체 가이드:
+          const el = document.createElement("script");
+          el.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
+          el.innerHTML = JSON.stringify({ symbol: s.tv, interval:"1", theme:"dark", locale:"kr", autosize:true });
+          container.appendChild(el);
+          (퍼블리시된 이 페이지에서는 외부 스크립트가 막혀 있으니, 본인 사이트/로컬에 옮겨서 사용하세요.) */}
+    </div>
+  );
+}
+
+const TAG = { "반도체":"#a78bfa", "금리/매크로":"#38bdf8", "수급":"#fbbf24", "지정학":"#fb7185" };
+function NewsList({ news }) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900">
+      <div className="px-4 py-3 border-b border-slate-800 font-semibold flex items-center gap-2">실시간 AI 경제 뉴스 헤드라인 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">AI 요약</span></div>
+      <ul className="divide-y divide-slate-800">
+        {news.map((n, i) => (
+          <li key={i} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-2">
+            <span className="shrink-0 self-start text-[11px] font-semibold px-2 py-0.5 rounded-full" style={{ color: TAG[n.category] || "#94a3b8", background: "rgba(148,163,184,.12)" }}>{n.category}</span>
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-medium">{n.headline}</div>
+              <div className="text-xs text-slate-400 mt-0.5">📰 {n.impact}</div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0 text-xs text-slate-500">
+              <span>{n.time}</span>
+              <a href={n.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800">원문 보기 <Icon d={ICON_LINK} size={12} /></a>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function PredictCard({ quotes }) {
+  const parts = [["EWY", "EWY(한국 ETF)", 0.5], ["NQ", "나스닥 선물", 0.25], ["SOX", "필라델피아 반도체", 0.25]];
+  const vals = parts.map(([id, n, w]) => { const q = quotes[id]; return { n, w, v: q && q.live ? (q.price - q.prev) / q.prev * 100 : null }; });
+  const ready = vals.every(x => x.v != null);
+  const est = ready ? vals.reduce((a, x) => a + x.v * x.w, 0) : 0;
+  const k = quotes.KOSPI, open = k.state === "REGULAR", c = colorOf(est);
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="font-semibold">내일 코스피 시초가 힌트 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">참고용</span></div>
+          <div className="text-xs text-slate-500 mt-0.5">{open ? "지금은 한국 장중입니다. 장 마감 후에 의미가 커져요." : "한국장 마감 후 미국 쪽 움직임으로 본 대략적 방향"}</div>
+        </div>
+        {ready ? (
+          <div className="text-right tabular-nums" style={{ color: c }}>
+            <div className="text-2xl font-bold">{est > 0 ? "+" : ""}{est.toFixed(2)}%</div>
+            <div className="text-xs">예상 {fmt(k.price * (1 + est / 100), 1)} (현재 {fmt(k.price, 1)} 기준)</div>
+          </div>
+        ) : <div className="text-sm text-slate-500">데이터 불러오는 중…</div>}
+      </div>
+      <div className="grid grid-cols-3 gap-2 mt-3 text-xs">
+        {vals.map(x => (
+          <div key={x.n} className="rounded-lg bg-slate-800/60 p-2">
+            <div className="text-slate-400">{x.n} <span className="text-slate-600">×{x.w}</span></div>
+            <div className="font-semibold tabular-nums" style={{ color: x.v == null ? FLAT : colorOf(x.v) }}>{x.v == null ? "-" : (x.v > 0 ? "+" : "") + x.v.toFixed(2) + "%"}</div>
+          </div>
+        ))}
+      </div>
+      <div className="text-[11px] text-slate-600 mt-2">EWY 50% · 나스닥 선물 25% · 반도체지수 25% 단순 가중평균입니다. 통계 모델이 아니라 실제 시초가와 다를 수 있으며 투자 판단 근거가 아닙니다.</div>
+    </div>
+  );
+}
+
+const CHART_TABS = [["KOSPI", "코스피"], ["K200", "코스피200"], ["KOSDAQ", "코스닥"]];
+const kst = t => { const d = new Date((t + 9 * 3600) * 1000), p2 = n => String(n).padStart(2, "0"); return { h: d.getUTCHours(), m: d.getUTCMinutes(), hm: p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes()), md: p2(d.getUTCMonth() + 1) + "/" + p2(d.getUTCDate()) }; };
+function IndexChartPanel() {
+  const [id, setId] = useState("KOSPI"), [rng, setRng] = useState("1d");
+  const [d, setD] = useState(null), [err, setErr] = useState(null), [hover, setHover] = useState(null);
+  const wrapRef = useRef(null), svgRef = useRef(null);
+  const [w, setW] = useState(720);
+  useEffect(() => {
+    const el = wrapRef.current; if (!el) return undefined;
+    const ro = new ResizeObserver(es => setW(Math.max(280, Math.floor(es[0].contentRect.width))));
+    ro.observe(el); return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    let off = false; setD(null); setErr(null); setHover(null);
+    const load = async () => {
+      try {
+        const j = await (await fetch("/api/chart?s=" + id + "&r=" + rng)).json();
+        if (off) return;
+        if (j.error || !j.bars || !j.bars.length) setErr(j.error || "차트 데이터가 아직 없어요 (장 시작 전이거나 야후가 응답하지 않아요)"); else { setD(j); setErr(null); }
+      } catch (e) { if (!off) setErr("서버 연결 실패"); }
+    };
+    load(); const t = setInterval(load, 5000);
+    return () => { off = true; clearInterval(t); };
+  }, [id, rng]);
+
+  const tab = (k, label, on, fn) => <button key={k} onClick={fn} className={`text-xs px-2.5 py-1 rounded-full border ${on ? "border-slate-300 bg-slate-700" : "border-slate-700 hover:bg-slate-800"}`}>{label}</button>;
+  const link = "text-xs px-2.5 py-1 rounded-full border border-slate-700 text-slate-300 hover:bg-slate-800";
+  let body = null;
+  if (err) body = <div className="text-sm text-amber-400 py-10 text-center">{err}</div>;
+  else if (!d) body = <div className="text-sm text-slate-500 py-10 text-center">불러오는 중…</div>;
+  else {
+    const bars = d.bars, N = rng === "1d" ? 78 : bars.length;
+    const slotOf = (b, i) => rng === "1d" ? Math.min(77, Math.max(0, Math.round((kst(b.t).h * 60 + kst(b.t).m - 540) / 5))) : i;
+    const pos = bars.map((b, i) => ({ b, s: slotOf(b, i) }));
+    const H = 360, padL = 8, padR = 72, padT = 12, padB = 26, plotW = w - padL - padR, plotH = H - padT - padB, sw = plotW / N;
+    let lo = Math.min(...bars.map(b => b.l)), hi = Math.max(...bars.map(b => b.h));
+    if (rng === "1d" && d.prev) { lo = Math.min(lo, d.prev); hi = Math.max(hi, d.prev); }
+    const px0 = d.price != null ? d.price : bars[bars.length - 1].c; lo = Math.min(lo, px0); hi = Math.max(hi, px0);
+    const pad = (hi - lo || 1) * 0.08; lo -= pad; hi += pad;
+    const y = v => padT + (hi - v) / (hi - lo) * plotH, x = s => padL + (s + 0.5) * sw;
+    const last = bars[bars.length - 1], price = d.price != null ? d.price : last.c;
+    const ref = rng === "1d" && d.prev ? d.prev : bars[0].o, chg = price - ref, pct = chg / ref * 100, c = colorOf(chg);
+    const colorBar = b => (b.c > b.o ? UP : b.c < b.o ? DOWN : FLAT), bw = Math.max(1.5, sw * 0.65);
+    const labels = [];
+    if (rng === "1d") [9, 10, 11, 12, 13, 14, 15].forEach(hh => labels.push({ s: (hh - 9) * 12, t: hh + ":00" }));
+    else bars.forEach((b, i) => { if (i === 0 || kst(b.t).md !== kst(bars[i - 1].t).md) labels.push({ s: i, t: kst(b.t).md }); });
+    const grid = [0, 1, 2, 3, 4].map(k => lo + (hi - lo) * k / 4);
+    const onMove = e => {
+      const r = svgRef.current.getBoundingClientRect(), s = Math.floor((e.clientX - r.left - padL) / sw);
+      let best = null, bd = 1e9; pos.forEach(q => { const dd = Math.abs(q.s - s); if (dd < bd) { bd = dd; best = q.b; } });
+      setHover(bd <= 2 ? best : null);
+    };
+    const hb = hover || last, hk = kst(hb.t), nm = CHART_TABS.find(t => t[0] === id)[1];
+    body = (
+      <div>
+        <div className="flex flex-wrap items-end justify-between gap-2 mb-2">
+          <div>
+            <div className="text-sm text-slate-400">{nm} · {rng === "1d" ? "5분봉 (오늘)" : "15분봉 (5일)"}</div>
+            <div className="text-3xl font-bold tabular-nums" style={{ color: c }}>{fmt(price, 2)}</div>
+          </div>
+          <div className="text-right tabular-nums" style={{ color: c }}>
+            <div className="text-lg">{sign(chg)} {fmt(Math.abs(chg), 2)}</div>
+            <div className="text-sm">{pct > 0 ? "+" : ""}{pct.toFixed(2)}%{rng === "1d" ? "" : " (5일 전 대비)"}</div>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-x-4 text-xs tabular-nums mb-2 text-slate-300">
+          <span><span className="text-slate-500 mr-1">시간</span>{(rng === "1d" ? "" : hk.md + " ") + hk.hm}</span>
+          <span><span className="text-slate-500 mr-1">시</span>{fmt(hb.o, 2)}</span>
+          <span><span className="text-slate-500 mr-1">고</span><span style={{ color: UP }}>{fmt(hb.h, 2)}</span></span>
+          <span><span className="text-slate-500 mr-1">저</span><span style={{ color: DOWN }}>{fmt(hb.l, 2)}</span></span>
+          <span><span className="text-slate-500 mr-1">종</span>{fmt(hb.c, 2)}</span>
+        </div>
+        <div ref={wrapRef} className="w-full">
+          <svg ref={svgRef} width={w} height={H} viewBox={`0 0 ${w} ${H}`} style={{ display: "block", touchAction: "pan-y" }} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)}>
+            {grid.map((v, k) => <g key={k}><line x1={padL} x2={w - padR} y1={y(v)} y2={y(v)} stroke="#1e293b" /><text x={w - padR + 6} y={y(v) + 4} fontSize="11" fill="#64748b">{fmt(v, 2)}</text></g>)}
+            {labels.map(l => <g key={l.t + l.s}><line x1={x(l.s)} x2={x(l.s)} y1={padT} y2={H - padB} stroke="#1e293b" strokeDasharray="2 4" /><text x={x(l.s)} y={H - 8} fontSize="11" fill="#64748b" textAnchor="middle">{l.t}</text></g>)}
+            {rng === "1d" && d.prev ? <line x1={padL} x2={w - padR} y1={y(d.prev)} y2={y(d.prev)} stroke="#64748b" strokeDasharray="4 4" /> : null}
+            {pos.map(({ b, s }) => <g key={b.t}><line x1={x(s)} x2={x(s)} y1={y(b.h)} y2={y(b.l)} stroke={colorBar(b)} /><rect x={x(s) - bw / 2} y={Math.min(y(b.o), y(b.c))} width={bw} height={Math.max(1, Math.abs(y(b.o) - y(b.c)))} fill={colorBar(b)} /></g>)}
+            <line x1={padL} x2={w - padR} y1={y(price)} y2={y(price)} stroke={c} strokeDasharray="1 3" />
+            <rect x={w - padR + 2} y={y(price) - 9} width={padR - 4} height="18" rx="3" fill={c} />
+            <text x={w - padR + 6} y={y(price) + 4} fontSize="11" fill="#fff" fontWeight="700">{fmt(price, 2)}</text>
+            {hover ? <line x1={x(pos.find(q => q.b === hover).s)} x2={x(pos.find(q => q.b === hover).s)} y1={padT} y2={H - padB} stroke="#e2e8f0" opacity="0.5" /> : null}
+          </svg>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <div className="font-semibold mr-2">코스피 차트 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">야후 파이낸스 · 5초 갱신</span></div>
+        {CHART_TABS.map(([k, n]) => tab(k, n, id === k, () => setId(k)))}
+        <span className="text-slate-700">|</span>
+        {[["1d", "오늘"], ["5d", "5일"]].map(([k, n]) => tab(k, n, rng === k, () => setRng(k)))}
+        <div className="ml-auto flex flex-wrap gap-2">
+          <a href="https://www.tradingview.com/chart/?symbol=KRX%3AK2I1%21" target="_blank" rel="noreferrer" className={link}>코스피200 선물 차트 ↗</a>
+          <a href="https://www.tradingview.com/chart/?symbol=TVC%3AKOSPI" target="_blank" rel="noreferrer" className={link}>코스피 (TradingView) ↗</a>
+        </div>
+      </div>
+      {body}
+      <div className="text-[11px] text-slate-600 mt-2">코스피200 선물(KRX) 차트는 TradingView가 외부 화면에 넣는 것을 막고 있어서, 위 버튼으로 새 창에서 열어요. 이 화면의 코스피200은 지수라서 선물과 거의 같은 흐름이에요. 지연될 수 있어요.</div>
+    </div>
+  );
+}
+
+function MarketFlowsPanel() {
+  const [d, setD] = useState(null), [err, setErr] = useState(null);
+  useEffect(() => {
+    const load = async () => {
+      try { const j = await (await fetch("/api/mflows")).json(); if (j.error) setErr(j.error); else { setD(j); setErr(null); } }
+      catch (e) { setErr("서버 연결 실패"); }
+    };
+    load(); const t = setInterval(load, 60000); return () => clearInterval(t);
+  }, []);
+  const rows = [["prsn", "개인"], ["frgn", "외국인"], ["orgn", "기관계"], ["etc", "기타법인 (계산)"]];
+  const eok = v => (v > 0 ? "+" : "") + Math.round(v).toLocaleString("ko-KR");
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+        <div className="font-semibold">투자자별 매매동향 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">순매수 금액(억원) · 1분 갱신</span></div>
+        <a href="https://finance.naver.com/sise/sise_index.naver?code=KOSPI" target="_blank" rel="noreferrer" className="text-xs px-2.5 py-1 rounded-full border border-slate-700 text-slate-300 hover:bg-slate-800">네이버 증권에서 비교 ↗</a>
+      </div>
+      <div className="text-[11px] text-slate-500 mb-3">장중에는 그 시점까지의 누적, 장 마감 후에는 오늘 최종 값이에요. 기타법인은 API에 없어서 -(개인+외국인+기관계)로 계산했어요. 네이버와 숫자가 다르면 알려주세요.</div>
+      {err && <div className="text-sm text-amber-400">{err}</div>}
+      {!err && !d && <div className="text-sm text-slate-500">불러오는 중…</div>}
+      {d && (
+        <div className="grid sm:grid-cols-2 gap-3">
+          {["KOSPI", "KOSDAQ"].map(m => {
+            const x = d[m];
+            if (!x || x.error) return <div key={m} className="rounded-lg bg-slate-800/60 p-3 text-xs text-amber-400">{m}: {x && x.error ? x.error : "데이터 없음"}</div>;
+            const maxAbs = Math.max(1, ...rows.map(([k]) => Math.abs(x[k])));
+            return (
+              <div key={m} className="rounded-lg bg-slate-800/60 p-3">
+                <div className="text-xs text-slate-400 mb-2">{m === "KOSPI" ? "코스피" : "코스닥"}<span className="text-slate-600 ml-1">· {x.src === "Naver" ? "네이버 증권" : "한국투자증권"}</span></div>
+                {rows.map(([k, name]) => {
+                  const v = x[k], w = Math.min(50, Math.abs(v) / maxAbs * 50);
+                  return (
+                    <div key={k} className="mb-2 last:mb-0">
+                      <div className="flex justify-between text-sm"><span className="text-slate-300">{name}</span><span className="tabular-nums font-semibold" style={{ color: colorOf(v) }}>{eok(v)}</span></div>
+                      <div className="relative h-1.5 rounded bg-slate-700/60 mt-1"><div className="absolute top-0 h-1.5 rounded" style={{ background: colorOf(v), left: v >= 0 ? "50%" : (50 - w) + "%", width: w + "%" }} /></div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FlowsPanel() {
+  const [d, setD] = useState(null), [err, setErr] = useState(null);
+  useEffect(() => {
+    const load = async () => {
+      try { const j = await (await fetch("/api/flows")).json(); if (j.error) setErr(j.error); else { setD(j); setErr(null); } }
+      catch (e) { setErr("서버 연결 실패"); }
+    };
+    load(); const t = setInterval(load, 300000); return () => clearInterval(t);
+  }, []);
+  const names = { "005930": "삼성전자", "000660": "SK하이닉스", "009150": "삼성전기", "005380": "현대차" };
+  const n = v => <span className="tabular-nums" style={{ color: colorOf(v) }}>{v > 0 ? "+" : ""}{v.toLocaleString("ko-KR")}</span>;
+  const sum = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
+  const dt = x => x ? x.slice(4, 6) + "/" + x.slice(6, 8) : "-";
+  const kst = new Date(Date.now() + 9 * 3600000), ymd = kst.toISOString().slice(0, 10).replace(/-/g, ""), afterClose = kst.getUTCHours() * 60 + kst.getUTCMinutes() >= 16 * 60;
+  const isToday = d && Array.isArray(d["005930"]) && d["005930"][0] && d["005930"][0].date === ymd;
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="font-semibold mb-1">종목별 투자자 수급 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">순매수 수량(주)</span></div>
+      <div className="text-[11px] mb-3" style={{ color: isToday && afterClose ? "#34d399" : "#64748b" }}>{isToday && afterClose ? "✔ 오늘 장 마감 기준 수치예요." : "장 마감 후(오후 4시 이후)에 오늘 수치가 반영돼요. 그 전에는 직전 거래일 기준이며, 기준일 열을 확인하세요."}</div>
+      {err && <div className="text-sm text-amber-400">{err}</div>}
+      {!err && !d && <div className="text-sm text-slate-500">불러오는 중…</div>}
+      {d && (
+        <div className="overflow-x-auto"><table className="w-full text-sm min-w-[560px]">
+          <thead><tr className="text-xs text-slate-500 text-right"><th className="text-left py-1 font-normal">종목</th><th className="font-normal">기준일</th><th className="font-normal">개인</th><th className="font-normal">외국인</th><th className="font-normal">기관</th><th className="font-normal">외국인 5일</th><th className="font-normal">기관 5일</th></tr></thead>
+          <tbody>{Object.keys(names).map(c => { const r = d[c]; return Array.isArray(r) && r.length ? (
+            <tr key={c} className="border-t border-slate-800 text-right"><td className="text-left py-1.5">{names[c]}</td><td className="text-slate-400">{dt(r[0].date)}</td><td>{n(r[0].prsn)}</td><td>{n(r[0].frgn)}</td><td>{n(r[0].orgn)}</td><td>{n(sum(r, "frgn"))}</td><td>{n(sum(r, "orgn"))}</td></tr>
+          ) : <tr key={c} className="border-t border-slate-800"><td className="py-1.5">{names[c]}</td><td colSpan="6" className="text-amber-400 text-xs">{r && r.error ? r.error : "데이터 없음"}</td></tr>; })}</tbody>
+        </table></div>
+      )}
+    </div>
+  );
+}
+
+const USD_IDS = ["EWY"]; // 미국 상장 ETF를 추종하는 상품은 원화 환산 없이 달러로 표시
+const PERP_CARDS = [
+  { id: "005930", name: "삼성전자 선물" }, { id: "000660", name: "SK하이닉스 선물" }, { id: "005380", name: "현대차 선물" },
+  { id: "009150", name: "삼성전기 선물" }, { id: "EWY", name: "EWY 선물", sub: "한국 ETF" },
+];
+const GRID_IDS = ["US10Y", "WTI", "USDKRW", "EWY", "NQ", "SOX", "KOSPI", "K200F"]; // 위쪽 카드 순서 (한국 종목 현물 카드는 숨김)
+function PerpCard({ p, item, fx, spot, hist }) {
+  const usd = USD_IDS.includes(p.id), c = item ? colorOf(item.pct) : FLAT;
+  const val = item ? (usd ? item.price : item.price * fx) : null;
+  const gap = item && spot ? (val - spot) / spot * 100 : null;
+  return (
+    <div className="text-left rounded-xl p-3 border border-slate-800 bg-slate-800/40 min-w-0">
+      <div className="text-[11px] text-slate-400 truncate">{p.name} <span className="text-slate-600">{p.sub || "Binance"}</span></div>
+      <div className="mt-1">
+        <span className="text-lg font-bold tabular-nums" style={{ color: c }}>{val == null ? "-" : fmt(val, usd ? 2 : 0)}</span>
+        <span className="text-xs text-slate-400 ml-0.5">{usd ? "$" : "원"}</span>
+      </div>
+      <div className="text-[11px] text-slate-500 tabular-nums h-4">{item && !usd ? fmt(item.price, item.price < 10 ? 4 : 2) + " USDT · " + item.symbol : (item ? item.symbol : "")}</div>
+      <div className="text-xs tabular-nums" style={{ color: c }}>{item ? "24h " + (item.pct > 0 ? "+" : "") + item.pct.toFixed(2) + "%" : "상품을 찾는 중이거나 없음"}</div>
+      <div className="text-xs tabular-nums h-4" style={{ color: gap == null ? FLAT : colorOf(gap) }}>{gap == null ? "" : "한국장 대비 " + (gap > 0 ? "+" : "") + gap.toFixed(2) + "%"}</div>
+      <div className="mt-1">{hist && hist.length > 2 ? <Sparkline data={hist} color={c} /> : <div className="h-8" />}</div>
+    </div>
+  );
+}
+function BinancePanel({ quotes, perps, hists }) {
+  const d = perps, err = perps && perps.fail ? perps.fail : null;
+  const fx = quotes.USDKRW.price, items = d && d.items ? d.items : {}, n = Object.keys(items).length;
+  const srcs = [...new Set(Object.values(items).map(x => x.src))].join(" · ");
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="flex items-center justify-between mb-1">
+        <div className="font-semibold">해외 거래소 선물 시세 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">24시간 · 무기한(USDT)</span></div>
+        <span className={`text-xs ${n ? "text-emerald-400" : "text-amber-400"}`}>{n ? "● LIVE · " + srcs : "연결 안 됨"}</span>
+      </div>
+      {(err || (d && d.errors && d.errors.length > 0)) && <div className="text-[11px] text-amber-400 mb-2">{err || d.errors.join(" / ")}</div>}
+      {d && d.items && !items["009150"] && d.candidates && d.candidates.length > 0 && <div className="text-[11px] text-slate-500 mb-2">삼성전기 심볼을 못 찾았어요. 바이낸스의 한국 관련 상품: {d.candidates.join(", ")}</div>}
+      <div className="text-[11px] text-slate-500 mb-3">3초마다 갱신. 원화 환산 = USDT 가격 × 원/달러 환율(USDT=1달러 가정). 한국장 대비는 한국장 가격과의 차이예요.</div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+        {PERP_CARDS.map(p => <PerpCard key={p.id} p={p} item={items[p.id]} fx={fx} spot={quotes[p.id] && quotes[p.id].live ? quotes[p.id].price : null} hist={hists[p.id]} />)}
+      </div>
+    </div>
+  );
+}
+
+function KospiFutPanel({ quotes }) {
+  const [d, setD] = useState(null), [err, setErr] = useState(null);
+  useEffect(() => {
+    const load = async () => {
+      try { const j = await (await fetch("/api/kfut")).json(); if (j.error) { setErr(j.error + (j.fields ? " (응답 필드: " + j.fields.join(", ") + ")" : "")); } else { setD(j); setErr(null); } }
+      catch (e) { setErr("서버 연결 실패"); }
+    };
+    load(); const t = setInterval(load, 3000); return () => clearInterval(t);
+  }, []);
+  const spot = quotes.K200F && quotes.K200F.live ? quotes.K200F.price : null;
+  const c = d ? colorOf(d.chg) : FLAT;
+  const f2 = v => (typeof v === "number" && isFinite(v) ? fmt(v, 2) : "-");
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="font-semibold mb-1">코스피200 선물 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">3초 갱신</span></div>
+      {err && <div className="text-sm text-amber-400 mt-1">{err}</div>}
+      {d && (
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-2 mt-1">
+          <div><div className="text-3xl font-bold tabular-nums" style={{ color: c }}>{fmt(d.price, 2)}</div>
+            <div className="text-sm tabular-nums" style={{ color: c }}>{sign(d.chg)} {fmt(Math.abs(d.chg), 2)} ({d.pct > 0 ? "+" : ""}{d.pct.toFixed(2)}%)</div></div>
+          <div className="text-xs text-slate-400 tabular-nums space-y-0.5"><div>시 {f2(d.open)} · 고 {f2(d.high)} · 저 {f2(d.low)}</div>
+            <div>종목 {d.code}{spot ? " · 현물(코스피200) 대비 " + (d.price - spot > 0 ? "+" : "") + fmt(d.price - spot, 2) : ""}</div></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function App() {
+  const [quotes, setQuotes] = useState(() => Object.fromEntries(SYMBOLS.map(s => { const h = seedHistory(s); return [s.id, { price: s.base, prev: s.prev, hist: h, live: false }]; })));
+  const [flash, setFlash] = useState({});
+  const [sel, setSel] = useState("KOSPI");
+  const [news, setNews] = useState([]);
+  const [spin, setSpin] = useState(false);
+  const [err, setErr] = useState(null);
+  const [updated, setUpdated] = useState(new Date());
+  const [perps, setPerps] = useState(null);
+  const [kisWarn, setKisWarn] = useState(null);
+  const perpHist = useRef({});
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const j = await (await fetch("/api/perps")).json();
+        for (const id in (j.items || {})) { const a = perpHist.current[id] || (perpHist.current[id] = []); a.push(j.items[id].price); if (a.length > 120) a.shift(); }
+        setPerps(j);
+      } catch (e) { setPerps(p => ({ ...(p || { items: {}, errors: [] }), fail: "서버 연결 실패" })); }
+    };
+    load(); const t = setInterval(load, 3000); return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    const poll = async () => {
+      try {
+        const data = await (await fetch("/api/quotes")).json();
+        setQuotes(prev => {
+          const next = { ...prev };
+          for (const id in data) {
+            const d = data[id]; if (!d || d.price == null) continue;
+            const old = prev[id];
+            if (old.live && d.price !== old.price) setFlash(f => ({ ...f, [id]: { d: d.price > old.price ? "up" : "down", k: (f[id]?.k || 0) + 1 } }));
+            next[id] = { price: d.price, prev: d.prev, hist: d.hist.length > 2 ? d.hist : old.hist, live: true, state: d.state, src: d.src };
+          }
+          return next;
+        });
+        setUpdated(new Date()); setErr(null);
+        setKisWarn(data._kisErrors ? Object.entries(data._kisErrors).map(([k, v]) => k + ": " + v).join(" / ") : null);
+      } catch (e) { setErr("서버 연결 실패 - node server.js 실행 중인지 확인"); }
+    };
+    poll(); const t = setInterval(poll, 3000); return () => clearInterval(t);
+  }, []);
+
+  const loadNews = async () => { setSpin(true); setNews(await fetchNews()); setTimeout(() => setSpin(false), 800); };
+  useEffect(() => { loadNews(); }, []);
+
+  const s = SYMBOLS.find(x => x.id === sel);
+  const kisN = SYMBOLS.filter(x => quotes[x.id].src === "KIS").length;
+  return (
+    <div className="max-w-7xl mx-auto p-3 sm:p-5 space-y-4">
+      <header className="flex items-center justify-between">
+        <div className="text-lg sm:text-xl font-extrabold tracking-tight">KOSPI <span className="text-emerald-400">LAB</span> LITE</div>
+        <div className="flex items-center gap-2">
+          <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400"><span className="live-dot w-1.5 h-1.5 rounded-full bg-emerald-400" />장중 실시간 (LIVE)</span>
+          <button onClick={loadNews} className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border border-slate-700 hover:bg-slate-800"><Icon d={ICON_REFRESH} size={13} cls={spin ? "spin" : ""} />새로고침</button>
+        </div>
+      </header>
+      <div className="text-[11px] text-slate-500 -mt-2">{err ? err : (kisN ? "한국투자증권 " + kisN + "개 실시간 · 나머지 Yahoo Finance(일부 지연)" : "Yahoo Finance 시세(일부 종목 지연 가능, 한국 종목은 KIS 키를 넣으면 실시간)") + " · 3초 갱신 · 마지막 " + updated.toLocaleTimeString("ko-KR")}{kisWarn && <span className="text-amber-400"> · KIS 오류 {kisWarn}</span>}</div>
+
+      <BinancePanel quotes={quotes} perps={perps} hists={perpHist.current} />
+
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
+        {GRID_IDS.map(id => SYMBOLS.find(x => x.id === id)).map(x => <QuoteCard key={x.id} s={x} q={quotes[x.id]} flash={flash[x.id] || {}} active={sel === x.id} onClick={() => setSel(x.id)} />)}
+      </section>
+
+      <MarketFlowsPanel />
+      <PredictCard quotes={quotes} />
+      <KospiFutPanel quotes={quotes} />
+      <MainChart s={s} q={quotes[sel]} />
+      <FlowsPanel />
+      <IndexChartPanel />
+      <NewsList news={news} />
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
