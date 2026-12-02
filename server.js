@@ -278,7 +278,7 @@ async function perps() {
 }
 
 // ===== 차트 데이터 (야후 파이낸스 분봉) =====
-const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11", "005930": "005930.KS", "000660": "000660.KS", "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS" };
+const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11", "005930": "005930.KS", "000660": "000660.KS", "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS" , US10Y: "^TNX", WTI: "CL=F", USDKRW: "KRW=X", EWY: "EWY", NQ: "NQ=F", SOX: "^SOX" };
 async function chartData(id, range) {
   const [interval, rng] = range === "5d" ? ["15m", "5d"] : ["5m", "1d"];
   const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(CHART_MAP[id])}?interval=${interval}&range=${rng}`, UA);

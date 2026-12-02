@@ -239,8 +239,13 @@ function PredictCard({ quotes }) {
 
 const CHART_TABS = [["KOSPI", "코스피"], ["K200", "코스피200"], ["KOSDAQ", "코스닥"], ["005930", "삼성전자"], ["000660", "SK하이닉스"], ["009150", "삼성전기"], ["005380", "현대차"], ["042700", "한미반도체"], ["066570", "LG전자"], ["035420", "NAVER"]];
 const kst = t => { const d = new Date((t + 9 * 3600) * 1000), p2 = n => String(n).padStart(2, "0"); return { h: d.getUTCHours(), m: d.getUTCMinutes(), hm: p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes()), md: p2(d.getUTCMonth() + 1) + "/" + p2(d.getUTCDate()) }; };
-function IndexChartPanel() {
+const FOREIGN_TABS = [["US10Y", "10년물 금리"], ["WTI", "WTI 유가"], ["USDKRW", "환율"], ["EWY", "EWY"], ["NQ", "나스닥 선물"], ["SOX", "반도체지수"]];
+const FOREIGN_IDS = new Set(FOREIGN_TABS.map(t => t[0]));
+const CARD2CHART = { K200F: "K200" }; // 위쪽 카드 id → 차트 탭 id
+function IndexChartPanel({ pick }) {
   const [id, setId] = useState("KOSPI"), [rng, setRng] = useState("1d");
+  useEffect(() => { if (pick && pick.id) setId(pick.id); }, [pick]);
+  const kr = !FOREIGN_IDS.has(id); // 한국 장 시간이 아닌 상품(해외/환율/금리)은 봉 개수 기준으로 그림
   const [d, setD] = useState(null), [err, setErr] = useState(null), [hover, setHover] = useState(null);
   const wrapRef = useRef(null), svgRef = useRef(null);
   const [w, setW] = useState(720);
@@ -268,8 +273,8 @@ function IndexChartPanel() {
   if (err) body = <div className="text-sm text-amber-400 py-10 text-center">{err}</div>;
   else if (!d) body = <div className="text-sm text-slate-500 py-10 text-center">불러오는 중…</div>;
   else {
-    const bars = d.bars, N = rng === "1d" ? 78 : bars.length;
-    const slotOf = (b, i) => rng === "1d" ? Math.min(77, Math.max(0, Math.round((kst(b.t).h * 60 + kst(b.t).m - 540) / 5))) : i;
+    const bars = d.bars, N = rng === "1d" && kr ? 78 : bars.length;
+    const slotOf = (b, i) => rng === "1d" && kr ? Math.min(77, Math.max(0, Math.round((kst(b.t).h * 60 + kst(b.t).m - 540) / 5))) : i;
     const pos = bars.map((b, i) => ({ b, s: slotOf(b, i) }));
     const H = 360, padL = 8, padR = 72, padT = 12, padB = 26, plotW = w - padL - padR, plotH = H - padT - padB, sw = plotW / N;
     let lo = Math.min(...bars.map(b => b.l)), hi = Math.max(...bars.map(b => b.h));
@@ -281,7 +286,8 @@ function IndexChartPanel() {
     const ref = rng === "1d" && d.prev ? d.prev : bars[0].o, chg = price - ref, pct = chg / ref * 100, c = colorOf(chg);
     const colorBar = b => (b.c > b.o ? UP : b.c < b.o ? DOWN : FLAT), bw = Math.max(1.5, sw * 0.65);
     const labels = [];
-    if (rng === "1d") [9, 10, 11, 12, 13, 14, 15].forEach(hh => labels.push({ s: (hh - 9) * 12, t: hh + ":00" }));
+    if (rng === "1d" && kr) [9, 10, 11, 12, 13, 14, 15].forEach(hh => labels.push({ s: (hh - 9) * 12, t: hh + ":00" }));
+    else if (rng === "1d") { const st = Math.max(1, Math.ceil(bars.length / 6)); bars.forEach((b, i) => { if (i % st === 0) labels.push({ s: i, t: kst(b.t).hm }); }); }
     else bars.forEach((b, i) => { if (i === 0 || kst(b.t).md !== kst(bars[i - 1].t).md) labels.push({ s: i, t: kst(b.t).md }); });
     const grid = [0, 1, 2, 3, 4].map(k => lo + (hi - lo) * k / 4);
     const onMove = e => {
@@ -289,14 +295,14 @@ function IndexChartPanel() {
       let best = null, bd = 1e9; pos.forEach(q => { const dd = Math.abs(q.s - s); if (dd < bd) { bd = dd; best = q.b; } });
       setHover(bd <= 2 ? best : null);
     };
-    const hb = hover || last, hk = kst(hb.t), nm = CHART_TABS.find(t => t[0] === id)[1];
+    const hb = hover || last, hk = kst(hb.t), nm = [...CHART_TABS, ...FOREIGN_TABS].find(t => t[0] === id)[1];
     const day = { o: bars[0].o, h: Math.max(...bars.map(b => b.h)), l: Math.min(...bars.map(b => b.l)), c: price };
     const show = hover ? hb : day;
     body = (
       <div>
         <div className="flex flex-wrap items-end justify-between gap-2 mb-2">
           <div>
-            <div className="text-sm text-slate-400">{nm} · {rng === "1d" ? "5분봉 (오늘)" : "15분봉 (5일)"}</div>
+            <div className="text-sm text-slate-400">{nm} · {rng === "1d" ? (kr ? "5분봉 (오늘)" : "5분봉 (최근 거래일 · 한국시간)") : "15분봉 (5일)"}</div>
             <div className="text-3xl font-bold tabular-nums" style={{ color: c }}>{fmt(price, 2)}</div>
           </div>
           <div className="text-right tabular-nums" style={{ color: c }}>
@@ -328,10 +334,12 @@ function IndexChartPanel() {
     );
   }
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+    <div id="chart-panel" className="rounded-xl border border-slate-800 bg-slate-900 p-4" style={{ scrollMarginTop: 12 }}>
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <div className="font-semibold mr-2">차트 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">야후 파이낸스 · 5초 갱신</span></div>
         {CHART_TABS.map(([k, n]) => tab(k, n, id === k, () => setId(k)))}
+        <span className="text-slate-700">|</span>
+        {FOREIGN_TABS.map(([k, n]) => tab(k, n, id === k, () => setId(k)))}
         <span className="text-slate-700">|</span>
         {[["1d", "오늘"], ["5d", "5일"]].map(([k, n]) => tab(k, n, rng === k, () => setRng(k)))}
         <div className="ml-auto flex flex-wrap gap-2">
@@ -528,7 +536,8 @@ function SimPanel() {
   const [id, setId] = useState("005930");
   const [from, setFrom] = useState(iso(new Date(kst.getTime() - 180 * 86400000)));
   const [to, setTo] = useState(iso(new Date(kst.getTime() - 86400000)));
-  const [cashMan, setCashMan] = useState(1000), [fee, setFee] = useState(0.25), [thr, setThr] = useState(0.3);
+  const [cashMan, setCashMan] = useState(1000), [thr, setThr] = useState(0.3);
+  const fee = 0; // 수수료·세금은 계산에서 제외
   const [busy, setBusy] = useState(false), [err, setErr] = useState(null), [res, setRes] = useState(null);
   const run = async () => {
     setBusy(true); setErr(null);
@@ -568,14 +577,14 @@ function SimPanel() {
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
       <div className="font-semibold mb-1">모의투자 시뮬레이터 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">과거 데이터 · 참고용</span></div>
-      <div className="text-[11px] text-slate-500 mb-3">과거에 이렇게 투자했다면 어땠을지 계산해 봐요. 실제 투자 손익을 보장하지 않아요.</div>
+      <div className="text-[11px] text-slate-500 mb-3">과거에 이렇게 투자했다면 어땠을지 계산해 봐요. 수수료·세금은 제외한 계산이고, 실제 투자 손익을 보장하지 않아요.</div>
       <div className="flex flex-wrap items-end gap-3 text-xs">
         <label className="flex flex-col gap-1">종목<select value={id} onChange={e => setId(e.target.value)} className={inp}>{CHART_TABS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
         <label className="flex flex-col gap-1">시작일<input type="date" value={from} onChange={e => setFrom(e.target.value)} className={inp} style={{ colorScheme: "dark" }} /></label>
         <label className="flex flex-col gap-1">종료일<input type="date" value={to} onChange={e => setTo(e.target.value)} className={inp} style={{ colorScheme: "dark" }} /></label>
         <label className="flex flex-col gap-1">투자금(만원)<input type="number" min="1" value={cashMan} onChange={e => setCashMan(+e.target.value)} className={inp + " w-24"} /></label>
-        <label className="flex flex-col gap-1">수수료·세금(왕복 %)<input type="number" step="0.01" min="0" value={fee} onChange={e => setFee(e.target.value)} className={inp + " w-24"} /></label>
-        <label className="flex flex-col gap-1">힌트 기준(% 이상일 때 매수)<input type="number" step="0.1" value={thr} onChange={e => setThr(e.target.value)} className={inp + " w-28"} /></label>
+        
+        <label className="flex flex-col gap-1">내일 코스피 시초가 힌트 기준(% 이상이면 매수)<input type="number" step="0.1" value={thr} onChange={e => setThr(e.target.value)} className={inp + " w-24"} /></label>
         <button onClick={run} disabled={busy} className="px-4 py-1.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-50">{busy ? "계산 중…" : "시뮬레이션 실행"}</button>
       </div>
       {err && <div className="text-sm text-amber-400 mt-3">{err}</div>}
@@ -583,14 +592,14 @@ function SimPanel() {
         <div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
             <Card title="계속 보유 (시작일 시가 매수 → 종료일 종가)" st={res.sh} />
-            <Card title="시초가 힌트 전략 (힌트가 기준 이상인 날만 시가 매수 → 종가 매도)" st={res.sy} extra={"매매 " + res.trades.length + "회 · 수익 " + res.wins + "회"} />
+            <Card title="시초가 힌트 전략 (내일 코스피 시초가 힌트가 기준 이상인 날만 시가 매수 → 종가 매도)" st={res.sy} extra={"매매 " + res.trades.length + "회 · 수익 " + res.wins + "회"} />
           </div>
           {chart}
           <div className="text-xs text-slate-400 mt-2">힌트 방향 적중률: {res.acc == null ? "-" : res.acc.toFixed(1) + "% (" + res.tot + "일 기준, 힌트가 +일 때 그날 시가→종가가 올랐는지)"}</div>
           <details className="mt-2 text-xs text-slate-400"><summary className="cursor-pointer">매매 내역 보기 (최근 20건)</summary>
             <div className="mt-1 max-h-48 overflow-y-auto tabular-nums">{res.trades.slice(-20).reverse().map(t => <div key={t.d} className="flex justify-between border-t border-slate-800 py-0.5"><span>{t.d}</span><span>힌트 {pc(t.h)}</span><span style={{ color: colorOf(t.r) }}>시가→종가 {pc(t.r)}</span></div>)}</div>
           </details>
-          <div className="text-[11px] text-slate-600 mt-2">힌트는 미국 전날 EWY 50%·나스닥 선물 25%·반도체지수 25% 등락의 가중평균이며 검증된 모델이 아니에요. 체결 가격 차이(슬리피지), 배당, 세금 세부 규정은 반영하지 않았고, 야후 일봉에는 누락이나 오류가 있을 수 있어요. 과거 성적은 미래 수익을 보장하지 않아요.</div>
+          <div className="text-[11px] text-slate-600 mt-2">힌트는 미국 전날 EWY 50%·나스닥 선물 25%·반도체지수 25% 등락의 가중평균이며 검증된 모델이 아니에요. 수수료·세금은 제외했고 체결 가격 차이(슬리피지)와 배당도 반영하지 않았고, 야후 일봉에는 누락이나 오류가 있을 수 있어요. 과거 성적은 미래 수익을 보장하지 않아요.</div>
         </div>
       )}
     </div>
@@ -600,7 +609,8 @@ function SimPanel() {
 function App() {
   const [quotes, setQuotes] = useState(() => Object.fromEntries(SYMBOLS.map(s => { const h = seedHistory(s); return [s.id, { price: s.base, prev: s.prev, hist: h, live: false }]; })));
   const [flash, setFlash] = useState({});
-  const [sel, setSel] = useState("KOSPI");
+  const [sel, setSel] = useState("KOSPI"), [pick, setPick] = useState(null);
+  const goChart = cid => { const id = CARD2CHART[cid] || cid; setSel(cid); setPick({ id, n: Date.now() }); setTimeout(() => { const el = document.getElementById("chart-panel"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }, 60); };
   const [news, setNews] = useState([]);
   const [spin, setSpin] = useState(false);
   const [err, setErr] = useState(null);
@@ -706,15 +716,14 @@ function App() {
       <BinancePanel quotes={quotes} perps={perps} hists={perpHist.current} bnStat={bnStat} />
 
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
-        {GRID_IDS.map(id => SYMBOLS.find(x => x.id === id)).map(x => <QuoteCard key={x.id} s={x} q={quotes[x.id]} flash={flash[x.id] || {}} active={sel === x.id} onClick={() => setSel(x.id)} />)}
+        {GRID_IDS.map(id => SYMBOLS.find(x => x.id === id)).map(x => <QuoteCard key={x.id} s={x} q={quotes[x.id]} flash={flash[x.id] || {}} active={sel === x.id} onClick={() => goChart(x.id)} />)}
       </section>
 
       <MarketFlowsPanel />
       <PredictCard quotes={quotes} />
       <KospiFutPanel quotes={quotes} />
-      <MainChart s={s} q={quotes[sel]} />
       <FlowsPanel />
-      <IndexChartPanel />
+      <IndexChartPanel pick={pick} />
       <SimPanel />
       <NewsList news={news} />
     </div>
