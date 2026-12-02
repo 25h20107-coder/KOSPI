@@ -9,7 +9,7 @@ const UA = { headers: { "User-Agent": "Mozilla/5.0" } };
 
 // 카드 id → 야후 파이낸스 심볼 (증권사 API로 바꾸려면 fetchQuote만 교체)
 const MAP = { K200F: "^KS200", KOSPI: "^KS11", "005930": "005930.KS", "000660": "000660.KS",
-  "009150": "009150.KS", "005380": "005380.KS", US10Y: "^TNX", WTI: "CL=F", USDKRW: "KRW=X",
+  "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS", US10Y: "^TNX", WTI: "CL=F", USDKRW: "KRW=X",
   EWY: "EWY", NQ: "NQ=F", SOX: "^SOX" };
 
 async function fetchQuote(sym) {
@@ -22,7 +22,7 @@ async function fetchQuote(sym) {
 
 // ===== 한국투자증권(KIS) 종목별 투자자 수급 (개인용) =====
 const KIS = "https://openapi.koreainvestment.com:9443";
-const FLOW_CODES = ["005930", "000660", "009150", "005380"];
+const FLOW_CODES = ["005930", "000660", "009150", "005380", "042700", "066570", "035420"];
 let tok = null;
 async function kisToken() {
   if (tok && tok.exp > Date.now()) return tok.v;
@@ -90,7 +90,7 @@ async function kisGet(p, trId, params) {
     authorization: "Bearer " + t, appkey: process.env.KIS_APPKEY, appsecret: process.env.KIS_APPSECRET, tr_id: trId, custtype: "P" } });
   return r.json();
 }
-const KIS_STOCKS = new Set(["005930", "000660", "009150", "005380"]);
+const KIS_STOCKS = new Set(["005930", "000660", "009150", "005380", "042700", "066570", "035420"]);
 const KIS_INDEX = { KOSPI: "0001", K200F: "2001" };
 const signedChg = (mag, sign) => (["4", "5"].includes(String(sign)) ? -Math.abs(+mag) : Math.abs(+mag)); // 4 하한 · 5 하락
 async function kisQuote(id) {
@@ -224,6 +224,9 @@ const PERP = {
   "000660": ["SKHYNIXUSDT", /^SKHYNIX/i],
   "005380": ["HYUNDAIUSDT", /^HYUNDAI/i],
   "009150": [null, /^(SEMCO|SAMSUNGEM|SAMSUNGELEC|SAMSUNGELMECH)/i], // 삼성전기: 바이낸스 상품 목록에서 이름으로 자동 검색
+  "042700": ["HANMIUSDT", /^HANMI/i],
+  "066570": ["LGELECTRONICSUSDT", /^LGELECTRONICS/i],
+  "035420": ["NAVERUSDT", /^NAVER/i],
   EWY: ["EWYUSDT", /^EWY/i]
 };
 // 바이낸스는 요청이 너무 많으면 IP를 잠깐 차단해요. 그래서 "전체 시세를 한 번에" 받아서 3초 동안 재사용하고,
@@ -275,7 +278,7 @@ async function perps() {
 }
 
 // ===== 차트 데이터 (야후 파이낸스 분봉) =====
-const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11" };
+const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11", "005930": "005930.KS", "000660": "000660.KS", "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS" };
 async function chartData(id, range) {
   const [interval, rng] = range === "5d" ? ["15m", "5d"] : ["5m", "1d"];
   const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(CHART_MAP[id])}?interval=${interval}&range=${rng}`, UA);
@@ -341,6 +344,23 @@ async function news() {
   return items.slice(0, 5).map(i => ({ ...i, time: ago(i.date) }));
 }
 
+// ===== 모의투자 시뮬레이터용 과거 일봉 (야후 파이낸스) =====
+async function dailyBars(sym, from, to) {
+  const p1 = Math.floor(new Date(from + "T00:00:00Z") / 1000) - 12 * 86400;
+  const p2 = Math.floor(new Date(to + "T00:00:00Z") / 1000) + 2 * 86400;
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&period1=${p1}&period2=${p2}`, UA);
+  const c = (await r.json()).chart.result[0], off = (c.meta && c.meta.gmtoffset) || 0, q = c.indicators.quote[0], out = [];
+  (c.timestamp || []).forEach((t, i) => {
+    if (q.open[i] == null || q.close[i] == null) return;
+    out.push({ d: new Date((t + off) * 1000).toISOString().slice(0, 10), o: q.open[i], c: q.close[i] });
+  });
+  return out;
+}
+async function simData(id, from, to) {
+  const [target, ewy, nq, sox] = await Promise.all([CHART_MAP[id], "EWY", "NQ=F", "^SOX"].map(sym => dailyBars(sym, from, to)));
+  return { target, ewy, nq, sox };
+}
+
 // 인터넷에 올릴 때를 위한 비밀번호: 환경변수 SITE_PASSWORD 를 설정하면 접속 시 비밀번호 창이 떠요 (아이디는 아무거나).
 const crypto = require("crypto");
 const sha = v => crypto.createHash("sha256").update(String(v)).digest();
@@ -359,6 +379,13 @@ http.createServer(async (req, res) => {
       const u = new URL(req.url, "http://localhost"), id = u.searchParams.get("s"), rg = u.searchParams.get("r") === "5d" ? "5d" : "1d";
       if (!CHART_MAP[id]) return send(400, "application/json", JSON.stringify({ error: "알 수 없는 차트 종류" }));
       return send(200, "application/json", JSON.stringify(await cached("c" + id + rg, 3000, () => chartData(id, rg))));
+    }
+    if (req.url.startsWith("/api/sim")) {
+      const u = new URL(req.url, "http://localhost"), id = u.searchParams.get("s"), from = u.searchParams.get("from"), to = u.searchParams.get("to");
+      const okd = d => /^\d{4}-\d{2}-\d{2}$/.test(d || "");
+      if (!CHART_MAP[id] || !okd(from) || !okd(to) || from >= to) return send(400, "application/json", JSON.stringify({ error: "종목이나 기간이 올바르지 않아요" }));
+      if (new Date(to) - new Date(from) > 800 * 86400000) return send(400, "application/json", JSON.stringify({ error: "기간은 최대 약 2년까지 선택할 수 있어요" }));
+      return send(200, "application/json", JSON.stringify(await cached("sim" + id + from + to, 600000, () => simData(id, from, to))));
     }
     if (req.url === "/api/quotes") return send(200, "application/json", JSON.stringify(await cached("q", 2500, quotes)));
     if (req.url === "/api/perps") return send(200, "application/json", JSON.stringify(await cached("p", 2000, perps)));
