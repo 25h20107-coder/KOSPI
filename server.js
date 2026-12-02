@@ -56,7 +56,7 @@ async function flows() {
   try { k = await flowsKis(); } catch (e) { k = {}; }
   // KIS에 오늘 값이 아직 없으면 네이버 값이 더 최신인 종목만 네이버로 바꿔요
   const nv = await flowsNaver();
-  const out = {};
+  const out = { _info: nv._info };
   for (const code of FLOW_CODES) {
     const a = k[code], b = nv[code];
     out[code] = Array.isArray(a) && a.length && !(Array.isArray(b) && newest(b) > newest(a)) ? a : (Array.isArray(b) ? b : (a || b));
@@ -173,27 +173,37 @@ async function mflows() {
   }
   return out;
 }
+// 응답 구조가 달라도 찾을 수 있게, 안쪽을 훑어서 bizdate + 순매수 필드가 있는 배열을 모두 모아요
+function findDealRows(o, acc = [], depth = 0) {
+  if (!o || typeof o !== "object" || depth > 6) return acc;
+  if (Array.isArray(o)) {
+    for (const x of o) {
+      if (x && typeof x === "object" && !Array.isArray(x) && (x.bizdate || x.date) && ("foreignerPureBuyQuant" in x || "organPureBuyQuant" in x)) acc.push(x);
+      else findDealRows(x, acc, depth + 1);
+    }
+  } else for (const k of Object.keys(o)) findDealRows(o[k], acc, depth + 1);
+  return acc;
+}
 async function flowsNaver() {
-  const out = {};
-  const conv = x => ({ date: String(x.bizdate || "").replace(/-/g, ""), prsn: nnum(x.individualPureBuyQuant), frgn: nnum(x.foreignerPureBuyQuant), orgn: nnum(x.organPureBuyQuant) });
+  const out = {}, info = {};
+  const conv = x => ({ date: String(x.bizdate || x.date || "").replace(/-/g, ""), prsn: nnum(x.individualPureBuyQuant), frgn: nnum(x.foreignerPureBuyQuant), orgn: nnum(x.organPureBuyQuant) });
+  const md = d => d ? d.slice(4, 6) + "/" + d.slice(6, 8) : "없음";
   for (const code of FLOW_CODES) {
-    const rows = [], notes = [];
-    // 1) 종목 종합 화면: 오늘 잠정치까지 들어있는 경우가 많아요
-    try {
-      const j = await naverJson("/api/stock/" + code + "/integration");
-      const a = j.dealTrendInfos || j.dealTrendInfo || [];
-      if (Array.isArray(a)) rows.push(...a.map(conv)); else notes.push("integration 구조 다름");
-    } catch (e) { notes.push("integration " + String(e.message || e).slice(0, 40)); }
-    // 2) 일자별 매매동향
-    try {
-      const j = await naverJson("/api/stock/" + code + "/trend");
-      const a = Array.isArray(j) ? j : (j.trends || j.items || []);
-      rows.push(...a.map(conv));
-    } catch (e) { notes.push("trend " + String(e.message || e).slice(0, 40)); }
-    const seen = new Set(), list = rows.filter(r => r.date && isFinite(r.prsn) && isFinite(r.frgn) && isFinite(r.orgn) && !seen.has(r.date) && seen.add(r.date))
+    const rows = [], inf = {};
+    for (const [label, p] of [["종합", "/api/stock/" + code + "/integration"], ["일자별", "/api/stock/" + code + "/trend"]]) {
+      try {
+        const found = findDealRows(await naverJson(p)).map(conv).filter(r => r.date && isFinite(r.frgn) && isFinite(r.orgn));
+        rows.push(...found);
+        inf[label] = found.length ? md(found.map(r => r.date).sort().pop()) : "값 없음";
+      } catch (e) { inf[label] = "오류(" + String(e.message || e).slice(0, 30) + ")"; }
+    }
+    const seen = new Set(), list = rows.filter(r => !seen.has(r.date) && seen.add(r.date))
+      .map(r => ({ ...r, prsn: isFinite(r.prsn) ? r.prsn : -(r.frgn + r.orgn) }))
       .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
-    out[code] = list.length ? list : { error: "네이버: 수급 데이터를 읽지 못했어요 (" + notes.join(" / ") + ")" };
+    out[code] = list.length ? list : { error: "네이버: 수급 데이터를 읽지 못했어요 (" + Object.entries(inf).map(([k, v]) => k + " " + v).join(" / ") + ")" };
+    info[code] = inf;
   }
+  out._info = info;
   return out;
 }
 async function kfutNaver() {

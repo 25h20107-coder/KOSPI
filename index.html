@@ -358,6 +358,7 @@ function MarketFlowsPanel() {
       <div className="text-[11px] text-slate-500 mb-3">장중에는 그 시점까지의 누적, 장 마감 후에는 오늘 최종 값이에요. 기타법인은 API에 없어서 -(개인+외국인+기관계)로 계산했어요. 네이버와 숫자가 다르면 알려주세요.</div>
       {err && <div className="text-sm text-amber-400">{err}</div>}
       {!err && !d && <div className="text-sm text-slate-500">불러오는 중…</div>}
+      {d && d._info && !isToday && <div className="text-[11px] text-slate-500 mb-2">네이버가 알려 준 최신일 — {Object.entries((d._info && d._info["005930"]) || {}).map(([k, v]) => k + " " + v).join(", ")}</div>}
       {d && (
         <div className="grid sm:grid-cols-2 gap-3">
           {["KOSPI", "KOSDAQ"].map(m => {
@@ -406,6 +407,7 @@ function FlowsPanel() {
       <div className="text-[11px] mb-3" style={{ color: isToday && afterClose ? "#34d399" : "#64748b" }}>{isToday && afterClose ? "✔ 오늘 장 마감 기준 수치예요." : "장 마감 후(오후 4시 이후)에 오늘 수치가 반영돼요. 그 전에는 직전 거래일 기준이며, 기준일 열을 확인하세요."}</div>
       {err && <div className="text-sm text-amber-400">{err}</div>}
       {!err && !d && <div className="text-sm text-slate-500">불러오는 중…</div>}
+      {d && d._info && <div className="text-[10px] text-slate-600 mb-2">수집 상태 · {Object.entries(d._info["005930"] || {}).map(([k, v]) => k + " " + v).join(" · ")}</div>}
       {d && (
         <div className="overflow-x-auto"><table className="w-full text-sm min-w-[560px]">
           <thead><tr className="text-xs text-slate-500 text-right"><th className="text-left py-1 font-normal">종목</th><th className="font-normal">기준일</th><th className="font-normal">개인</th><th className="font-normal">외국인</th><th className="font-normal">기관</th><th className="font-normal">외국인 5일</th><th className="font-normal">기관 5일</th></tr></thead>
@@ -430,7 +432,7 @@ function PerpCard({ p, item, fx, spot, hist }) {
   const gap = item && spot ? (val - spot) / spot * 100 : null;
   return (
     <div className="text-left rounded-xl p-3 border border-slate-800 bg-slate-800/40 min-w-0">
-      <div className="text-[11px] text-slate-400 truncate">{p.name} <span className="text-slate-600">{p.sub || "Binance"}</span></div>
+      <div className="text-[11px] text-slate-400 truncate">{p.name} <span className="text-slate-600">{p.sub || (item ? item.src : "Binance")}</span></div>
       <div className="mt-1">
         <span className="text-lg font-bold tabular-nums" style={{ color: c }}>{val == null ? "-" : fmt(val, usd ? 2 : 0)}</span>
         <span className="text-xs text-slate-400 ml-0.5">{usd ? "$" : "원"}</span>
@@ -442,7 +444,7 @@ function PerpCard({ p, item, fx, spot, hist }) {
     </div>
   );
 }
-function BinancePanel({ quotes, perps, hists }) {
+function BinancePanel({ quotes, perps, hists, bnStat }) {
   const d = perps, err = perps && perps.fail ? perps.fail : null;
   const fx = quotes.USDKRW.price, items = d && d.items ? d.items : {}, n = Object.keys(items).length;
   const srcs = [...new Set(Object.values(items).map(x => x.src))].join(" · ");
@@ -453,6 +455,7 @@ function BinancePanel({ quotes, perps, hists }) {
         <span className={`text-xs ${n ? "text-emerald-400" : "text-amber-400"}`}>{n ? "● LIVE · " + srcs : "연결 안 됨"}</span>
       </div>
       {(err || (d && d.errors && d.errors.length > 0)) && <div className="text-[11px] text-amber-400 mb-2">{err || d.errors.join(" / ")}</div>}
+      {bnStat && srcs !== "Binance" && <div className="text-[11px] text-slate-500 mb-2">내 브라우저 → 바이낸스 연결 상태: {bnStat}</div>}
       {d && d.items && !items["009150"] && d.candidates && d.candidates.length > 0 && <div className="text-[11px] text-slate-500 mb-2">삼성전기 심볼을 못 찾았어요. 바이낸스의 한국 관련 상품: {d.candidates.join(", ")}</div>}
       <div className="text-[11px] text-slate-500 mb-3">3초마다 갱신. 원화 환산 = USDT 가격 × 원/달러 환율(USDT=1달러 가정). 한국장 대비는 한국장 가격과의 차이예요.</div>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
@@ -499,15 +502,63 @@ function App() {
   const [err, setErr] = useState(null);
   const [updated, setUpdated] = useState(new Date());
   const [perps, setPerps] = useState(null);
+  const [bnStat, setBnStat] = useState("");
   const [kisWarn, setKisWarn] = useState(null);
   const perpHist = useRef({});
+  const wsLast = useRef(0);
+  const pushPerps = (items, errors, candidates) => {
+    for (const id in items) { const a = perpHist.current[id] || (perpHist.current[id] = []); a.push(items[id].price); if (a.length > 120) a.shift(); }
+    setPerps({ items, errors: errors || [], candidates: candidates || [] });
+  };
+  // 1순위: 내 브라우저가 바이낸스에 직접 연결 (서버 IP 차단과 상관없음). 웹소켓 → 안 되면 REST 순서로 시도
+  useEffect(() => {
+    const SYMS = { "005930": "SAMSUNGUSDT", "000660": "SKHYNIXUSDT", "005380": "HYUNDAIUSDT", "009150": "SAMSUNGEMUSDT", EWY: "EWYUSDT" };
+    const RE = { "009150": /^(SEMCO|SAMSUNGEM|SAMSUNGELEC|SAMSUNGELMECH)/i };
+    const byS = {}; for (const id in SYMS) byS[SYMS[id]] = id;
+    const cur = {}; let ws = null, off = false, retry = null, tick = 0, wsAt = 0, wsInfo = "웹소켓 시작 전", restInfo = "";
+    const open = () => {
+      try {
+        ws = new WebSocket("wss://fstream.binance.com/ws");
+        ws.onopen = () => { wsInfo = "웹소켓 연결됨(데이터 기다리는 중)"; ws.send(JSON.stringify({ method: "SUBSCRIBE", params: Object.values(SYMS).map(x => x.toLowerCase() + "@miniTicker"), id: 1 })); };
+        ws.onmessage = e => {
+          try { const m = JSON.parse(e.data);
+            if (m.error) { wsInfo = "웹소켓 오류: " + (m.error.msg || ""); return; }
+            if (!m.s || !byS[m.s]) return;
+            cur[byS[m.s]] = { src: "Binance", symbol: m.s, price: +m.c, pct: (+m.c - +m.o) / +m.o * 100 }; wsAt = Date.now(); wsLast.current = wsAt; wsInfo = "웹소켓 정상"; } catch (x) {}
+        };
+        ws.onclose = ev => { wsInfo = "웹소켓 끊김(코드 " + ev.code + ")"; if (!off) retry = setTimeout(open, 3000); };
+        ws.onerror = () => { wsInfo = "웹소켓 연결 실패"; try { ws.close(); } catch (x) {} };
+      } catch (x) { wsInfo = "웹소켓 못 만듦: " + x.message; retry = setTimeout(open, 5000); }
+    };
+    const rest = async () => {
+      if (Date.now() - wsAt < 8000) return;
+      try {
+        const j = await (await fetch("https://fapi.binance.com/fapi/v1/ticker/24hr")).json();
+        if (!Array.isArray(j)) throw new Error(j && j.msg ? j.msg : "응답 이상");
+        for (const id in SYMS) {
+          const t = j.find(x => x.symbol === SYMS[id]) || (RE[id] && j.find(x => RE[id].test(x.symbol) && /USDT$/.test(x.symbol)));
+          if (t && +t.lastPrice > 0) cur[id] = { src: "Binance", symbol: t.symbol, price: +t.lastPrice, pct: +t.priceChangePercent };
+        }
+        wsLast.current = Date.now(); restInfo = "";
+      } catch (x) { restInfo = "REST 실패: " + (x && x.message ? x.message : x); }
+    };
+    open();
+    const r = setInterval(rest, 3000); rest();
+    const t = setInterval(() => {
+      setBnStat(wsInfo + (restInfo ? " / " + restInfo : ""));
+      if (Date.now() - wsLast.current > 10000) return;
+      tick++;
+      const items = { ...cur };
+      if (tick % 3 === 0) pushPerps(items); else setPerps({ items, errors: [], candidates: [] });
+    }, 1000);
+    return () => { off = true; clearInterval(t); clearInterval(r); clearTimeout(retry); try { ws && ws.close(); } catch (x) {} };
+  }, []);
+  // 2순위: 웹소켓이 안 될 때만 서버(바이낸스 → Bybit) 값을 사용
   useEffect(() => {
     const load = async () => {
-      try {
-        const j = await (await fetch("/api/perps")).json();
-        for (const id in (j.items || {})) { const a = perpHist.current[id] || (perpHist.current[id] = []); a.push(j.items[id].price); if (a.length > 120) a.shift(); }
-        setPerps(j);
-      } catch (e) { setPerps(p => ({ ...(p || { items: {}, errors: [] }), fail: "서버 연결 실패" })); }
+      if (Date.now() - wsLast.current < 10000) return;
+      try { const j = await (await fetch("/api/perps")).json(); pushPerps(j.items || {}, j.errors, j.candidates); }
+      catch (e) { setPerps(p => ({ ...(p || { items: {}, errors: [] }), fail: "서버 연결 실패" })); }
     };
     load(); const t = setInterval(load, 3000); return () => clearInterval(t);
   }, []);
@@ -548,7 +599,7 @@ function App() {
       </header>
       <div className="text-[11px] text-slate-500 -mt-2">{err ? err : (kisN ? "한국투자증권 " + kisN + "개 실시간 · 나머지 Yahoo Finance(일부 지연)" : "Yahoo Finance 시세(일부 종목 지연 가능, 한국 종목은 KIS 키를 넣으면 실시간)") + " · 3초 갱신 · 마지막 " + updated.toLocaleTimeString("ko-KR")}{kisWarn && <span className="text-amber-400"> · KIS 오류 {kisWarn}</span>}</div>
 
-      <BinancePanel quotes={quotes} perps={perps} hists={perpHist.current} />
+      <BinancePanel quotes={quotes} perps={perps} hists={perpHist.current} bnStat={bnStat} />
 
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
         {GRID_IDS.map(id => SYMBOLS.find(x => x.id === id)).map(x => <QuoteCard key={x.id} s={x} q={quotes[x.id]} flash={flash[x.id] || {}} active={sel === x.id} onClick={() => setSel(x.id)} />)}
