@@ -9,7 +9,7 @@ const UA = { headers: { "User-Agent": "Mozilla/5.0" } };
 
 // 카드 id → 야후 파이낸스 심볼 (증권사 API로 바꾸려면 fetchQuote만 교체)
 const MAP = { K200F: "^KS200", KOSPI: "^KS11", "005930": "005930.KS", "000660": "000660.KS",
-  "009150": "009150.KS", "005380": "005380.KS", US10Y: "^TNX", WTI: "CL=F", USDKRW: "KRW=X",
+  "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS", US10Y: "^TNX", WTI: "CL=F", USDKRW: "KRW=X",
   EWY: "EWY", NQ: "NQ=F", SOX: "^SOX" };
 
 async function fetchQuote(sym) {
@@ -22,7 +22,7 @@ async function fetchQuote(sym) {
 
 // ===== 한국투자증권(KIS) 종목별 투자자 수급 (개인용) =====
 const KIS = "https://openapi.koreainvestment.com:9443";
-const FLOW_CODES = ["005930", "000660", "009150", "005380"];
+const FLOW_CODES = ["005930", "000660", "009150", "005380", "042700", "066570", "035420"];
 let tok = null;
 async function kisToken() {
   if (tok && tok.exp > Date.now()) return tok.v;
@@ -75,7 +75,7 @@ async function kisGet(p, trId, params) {
     authorization: "Bearer " + t, appkey: process.env.KIS_APPKEY, appsecret: process.env.KIS_APPSECRET, tr_id: trId, custtype: "P" } });
   return r.json();
 }
-const KIS_STOCKS = new Set(["005930", "000660", "009150", "005380"]);
+const KIS_STOCKS = new Set(["005930", "000660", "009150", "005380", "042700", "066570", "035420"]);
 const KIS_INDEX = { KOSPI: "0001", K200F: "2001" };
 const signedChg = (mag, sign) => (["4", "5"].includes(String(sign)) ? -Math.abs(+mag) : Math.abs(+mag)); // 4 하한 · 5 하락
 async function kisQuote(id) {
@@ -190,6 +190,9 @@ const PERP = {
   "000660": ["SKHYNIXUSDT", /^SKHYNIX/i],
   "005380": ["HYUNDAIUSDT", /^HYUNDAI/i],
   "009150": [null, /^(SEMCO|SAMSUNGEM|SAMSUNGELEC|SAMSUNGELMECH)/i], // 삼성전기: 바이낸스 상품 목록에서 이름으로 자동 검색
+  "042700": ["HANMIUSDT", /^HANMI/i],
+  "066570": ["LGELECTRONICSUSDT", /^LGELECTRONICS/i],
+  "035420": ["NAVERUSDT", /^NAVER/i],
   EWY: ["EWYUSDT", /^EWY/i]
 };
 async function binanceSymbols() {
@@ -224,12 +227,12 @@ async function perps() {
     } catch (e) { errors.push("Bybit: " + String(e.message || e).slice(0, 80)); }
   }
   // 삼성전기 등을 못 찾았을 때 어떤 심볼이 있는지 화면에 보여주기 위한 후보 목록
-  const candidates = all.filter(x => /SAMSUNG|SEMCO|KORU|KOSPI|KOREA/i.test(x));
+  const candidates = all.filter(x => /SAMSUNG|SEMCO|KORU|KOSPI|KOREA|HANMI|LGELEC|NAVER|KODEX/i.test(x));
   return { items, errors, candidates };
 }
 
 // ===== 차트 데이터 (야후 파이낸스 분봉) =====
-const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11" };
+const CHART_MAP = { KOSPI: "^KS11", K200: "^KS200", KOSDAQ: "^KQ11", "005930": "005930.KS", "000660": "000660.KS", "009150": "009150.KS", "005380": "005380.KS", "042700": "042700.KS", "066570": "066570.KS", "035420": "035420.KS" };
 async function chartData(id, range) {
   const [interval, rng] = range === "5d" ? ["15m", "5d"] : ["5m", "1d"];
   const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(CHART_MAP[id])}?interval=${interval}&range=${rng}`, UA);
