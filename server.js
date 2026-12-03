@@ -440,12 +440,46 @@ const STATIC_EVENTS = [
   ["2026-12-16T22:30", "US", "소매판매 (11월)", 3, "", "", ""],
   ["2026-12-23T22:30", "US", "GDP 3분기 확정치", 3, "", "", ""],
   ["2026-12-23T22:30", "US", "PCE 물가 (11월)", 3, "", "", ""],
+  // 중앙은행 일정 (ECB·BOJ 공식 일정 기준, 항상 추가 · 같은 일정이 실시간 데이터에 있으면 자동으로 빠져요)
+  // ECB: 12/17 13:45 CET = 한국시간 21:45 / BOJ: 12/17~18 회의, 12/18 결정(발표 시각 미정) / 2027-01-21~22 회의
+  ["2026-12-17T21:45", "EU", "ECB 기준금리 결정", 3, "", "", "", false, true],
+  ["2026-12-18T12:00", "JP", "BOJ 기준금리 결정 (금융정책결정회합 12/17~18)", 3, "", "", "1.25%", true, true],
+  ["2027-01-22T12:00", "JP", "BOJ 기준금리 결정 (금융정책결정회합 1/21~22)", 3, "", "", "", true, true],
 ];
+const CB_RE = /rate|policy|monetary|ecb|boj|fomc|금리|통화정책/i;
 function withStatic(events) {
   const have = c => events.some(e => e.country === c), used = [];
-  const add = STATIC_EVENTS.filter(([, c]) => { if (have(c)) return false; if (!used.includes(c)) used.push(c); return true; })
+  // 9번째 값(always)이 true인 일정은 그 나라에 실시간 데이터가 있어도 추가하되, 같은 나라에서 36시간 안에 비슷한 중앙은행 일정이 이미 있으면 건너뛰어요
+  const dup = (c, ts) => events.some(e => e.country === c && Math.abs(e.ts - ts) < 36 * 3600000 && CB_RE.test(e.title));
+  const add = STATIC_EVENTS.filter(([t, c, , , , , , , always]) => {
+    if (always) { if (dup(c, Date.parse(t + ":00+09:00"))) return false; if (!used.includes(c)) used.push(c); return true; }
+    if (have(c)) return false; if (!used.includes(c)) used.push(c); return true; })
     .map(([t, country, title, stars, actual, forecast, previous, tbd]) => ({ ts: Date.parse(t + ":00+09:00"), country, title, stars, actual, forecast, previous, tbd: !!tbd }));
   return { events: events.concat(add), staticFor: used };
+}
+// Forex Factory 무료 JSON은 요청이 잦으면 HTTP 429로 막혀요. 그래서 주 단위로 30분만 캐시하고, 디스크에도 저장해서
+// (서버가 재시작/잠들었다 깨어나도) 막혔을 땐 마지막으로 받은 값을 그대로 쓰고, 막힌 동안은 15분 쉬었다가 다시 시도해요.
+const FF_FILE = path.join(__dirname, ".ff-cache.json"), ffMem = {};
+try { Object.assign(ffMem, JSON.parse(fs.readFileSync(FF_FILE, "utf8"))); } catch (e) {}
+async function ffWeek(w, errors) {
+  const m = ffMem[w] || (ffMem[w] = { t: 0, data: null, block: 0 }), now = Date.now();
+  if (m.data && now - m.t < 30 * 60000) return m.data;             // 30분 안이면 재사용
+  if (now < m.block) { if (m.data) errors.push("Forex Factory 일시 제한 중이라 저장된 값을 보여줘요"); return m.data; }
+  try {
+    const r = await fetch("https://nfs.faireconomy.media/ff_calendar_" + w + ".json", UA);
+    if (r.status === 429) { m.block = now + 15 * 60000; throw new Error("요청이 너무 많아 잠시 제한됨(429)"); }
+    if (r.status === 404 && w === "nextweek") { m.block = now + 60 * 60000; return m.data; } // 다음 주 일정은 아직 안 올라온 경우가 많아서 조용히 넘어가요
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    if (!Array.isArray(j)) throw new Error("형식이 달라요");
+    m.data = j; m.t = now; m.block = 0;
+    try { fs.writeFileSync(FF_FILE, JSON.stringify(ffMem)); } catch (e) {}
+    return j;
+  } catch (e) {
+    m.block = Math.max(m.block, now + 5 * 60000); // 실패해도 5분은 다시 두드리지 않기
+    errors.push("Forex Factory " + w + ": " + String(e.message || e).slice(0, 60) + (m.data ? " (저장된 값 사용)" : ""));
+    return m.data;
+  }
 }
 async function econ() {
   const errors = [], key = process.env.FMP_KEY;
@@ -463,17 +497,12 @@ async function econ() {
       }).filter(e => isFinite(e.ts) && EC_COUNTRIES.has(e.country) && e.title);
       return { source: "FMP", ...withStatic(events), errors };
     } catch (e) { errors.push("FMP: " + String(e.message || e).slice(0, 120)); }
-  } else errors.push("FMP_KEY가 없어서 '결과' 값은 비어 있어요");
+  } else errors.push("FMP_KEY가 없어서 일부 '결과' 값은 비어 있을 수 있어요");
   const events = [];
   for (const w of ["thisweek", "nextweek"]) {
-    try {
-      const r = await fetch("https://nfs.faireconomy.media/ff_calendar_" + w + ".json", UA);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const j = await r.json();
-      if (!Array.isArray(j)) throw new Error("형식이 달라요");
-      for (const e of j) { const c = FF_CCY[e.country]; if (!c) continue;
-        events.push({ ts: Date.parse(e.date), country: c, title: String(e.title || ""), stars: e.impact === "High" ? 3 : e.impact === "Medium" ? 2 : 1, actual: "", forecast: val(e.forecast), previous: val(e.previous) }); }
-    } catch (e) { errors.push("Forex Factory " + w + ": " + String(e.message || e).slice(0, 60)); }
+    const j = await ffWeek(w, errors);
+    for (const e of j || []) { const c = FF_CCY[e.country]; if (!c) continue;
+      events.push({ ts: Date.parse(e.date), country: c, title: String(e.title || ""), stars: e.impact === "High" ? 3 : e.impact === "Medium" ? 2 : 1, actual: val(e.actual), forecast: val(e.forecast), previous: val(e.previous) }); }
   }
   return { source: "Forex Factory", ...withStatic(events.filter(e => isFinite(e.ts))), errors };
 }

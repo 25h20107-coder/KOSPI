@@ -298,6 +298,15 @@ function SimPanel() {
   );
 }
 
+class Boundary extends React.Component {
+  constructor(p) { super(p); this.state = { e: null }; }
+  static getDerivedStateFromError(e) { return { e }; }
+  componentDidCatch(e) { console.error(this.props.name, e); }
+  render() {
+    if (!this.state.e) return this.props.children;
+    return <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm text-amber-400">{this.props.name} 표시 중 오류가 났어요. <button className="ml-2 px-2.5 py-1 rounded-full border border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => this.setState({ e: null })}>다시 시도</button><div className="text-[11px] text-slate-500 mt-1 break-all">{String(this.state.e && this.state.e.message || this.state.e)}</div></div>;
+  }
+}
 const kst = t => { const d = new Date((t + 9 * 3600) * 1000), p2 = n => String(n).padStart(2, "0"); return { h: d.getUTCHours(), m: d.getUTCMinutes(), hm: p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes()), md: p2(d.getUTCMonth() + 1) + "/" + p2(d.getUTCDate()) }; };
 // 차트 탭: [id, 이름]
 const CH_GROUPS = [
@@ -381,11 +390,12 @@ function ChartPanel({ quotes, perps }) {
     const onMove = e => {
       const r = svgRef.current.getBoundingClientRect(), s = Math.floor((e.clientX - r.left - padL) / sw);
       let best = null, bd = 1e9; pos.forEach(q => { const dd = Math.abs(q.s - s); if (dd < bd) { bd = dd; best = q.b; } });
-      setHover(bd <= 2 ? best : null);
+      setHover(bd <= 2 && best ? best.t : null);
     };
-    const hb = hover || last, hk = kst(hb.t);
+    const hbar = hover != null ? bars.find(b => b.t === hover) : null; // 5초마다 데이터가 새로 오므로 객체 대신 시각으로 찾아요
+    const hb = hbar || last, hk = kst(hb.t);
     const day = { o: bars[0].o, h: Math.max(...bars.map(b => b.h)), l: Math.min(...bars.map(b => b.l)), c: price };
-    const show = hover ? hb : day;
+    const show = hbar ? hb : day;
     const kind = krxFixed ? "5분봉 (오늘)" : rng === "5d" ? "15분봉 (5일)" : mode === "bn" ? "5분봉 (최근 24시간)" : "5분봉 (최근 거래일)";
     const vs = rng === "5d" ? " (5일 전 대비)" : (mode === "bn" ? " (24시간 전 대비)" : "");
     body = (
@@ -401,8 +411,8 @@ function ChartPanel({ quotes, perps }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-x-4 text-xs tabular-nums mb-2 text-slate-300">
-          <span className="text-slate-500">{hover ? "이 봉" : (rng === "5d" ? "5일" : mode === "bn" ? "24시간" : "오늘")}</span>
-          {hover && <span><span className="text-slate-500 mr-1">시간</span>{(krxFixed ? "" : hk.md + " ") + hk.hm}</span>}
+          <span className="text-slate-500">{hbar ? "이 봉" : (rng === "5d" ? "5일" : mode === "bn" ? "24시간" : "오늘")}</span>
+          {hbar && <span><span className="text-slate-500 mr-1">시간</span>{(krxFixed ? "" : hk.md + " ") + hk.hm}</span>}
           <span><span className="text-slate-500 mr-1">시</span>{fmt(show.o, dec)}</span>
           <span><span className="text-slate-500 mr-1">고</span><span style={{ color: UP }}>{fmt(show.h, dec)}</span></span>
           <span><span className="text-slate-500 mr-1">저</span><span style={{ color: DOWN }}>{fmt(show.l, dec)}</span></span>
@@ -417,7 +427,7 @@ function ChartPanel({ quotes, perps }) {
             <line x1={padL} x2={w - padR} y1={y(price)} y2={y(price)} stroke={c} strokeDasharray="1 3" />
             <rect x={w - padR + 2} y={y(price) - 9} width={padR - 4} height="18" rx="3" fill={c} />
             <text x={w - padR + 6} y={y(price) + 4} fontSize="11" fill="#fff" fontWeight="700">{fmt(price, dec)}</text>
-            {hover ? <line x1={x(pos.find(q => q.b === hover).s)} x2={x(pos.find(q => q.b === hover).s)} y1={padT} y2={H - padB} stroke="#e2e8f0" opacity="0.5" /> : null}
+            {hbar ? (() => { const hp = pos.find(q => q.b === hbar); return hp ? <line x1={x(hp.s)} x2={x(hp.s)} y1={padT} y2={H - padB} stroke="#e2e8f0" opacity="0.5" /> : null; })() : null}
           </svg>
         </div>
       </div>
@@ -582,7 +592,7 @@ function EconCalendar() {
       {err && <div className="text-sm text-amber-400 mt-3">{err}</div>}
       {!err && !d && <div className="text-sm text-slate-500 mt-3">불러오는 중…</div>}
       {next && <div className="mt-3 rounded-full text-center text-xs py-1.5" style={{ background: "#9f2a2a", color: "#fff" }}><b>다음 일정까지</b> <span style={{ opacity: 0.85 }}>{mins >= 60 ? Math.floor(mins / 60) + "시간 " : ""}{mins % 60}분 남음</span></div>}
-      {d && list.length === 0 && <div className="text-sm text-slate-400 mt-4">조건에 맞는 일정이 없어요.{d.staticFor && d.staticFor.length ? " (직접 넣은 공식 일정은 한국은 2027년 1월 14일까지, 미국은 2026년 12월까지예요)" : ""}</div>}
+      {d && list.length === 0 && <div className="text-sm text-slate-400 mt-4">조건에 맞는 일정이 없어요.{d.staticFor && d.staticFor.length ? " (직접 넣은 공식 일정은 STATIC_EVENTS 범위까지예요)" : ""}</div>}
       {days.map(k => (
         <div key={k} className="mt-4">
           <div className="text-base font-bold mb-1">{dh(k)}</div>
@@ -814,9 +824,9 @@ function App() {
         {GRID_IDS.map(id => SYMBOLS.find(x => x.id === id)).map(x => <QuoteCard key={x.id} s={x} q={quotes[x.id]} flash={flash[x.id] || {}} />)}
       </section>
 
-      <ChartPanel quotes={quotes} perps={perps} />
+      <Boundary name="차트"><ChartPanel quotes={quotes} perps={perps} /></Boundary>
 
-      <EconCalendar />
+      <Boundary name="경제 캘린더"><EconCalendar /></Boundary>
       <MarketFlowsPanel />
       <PredictCard quotes={quotes} />
       <SimPanel />
