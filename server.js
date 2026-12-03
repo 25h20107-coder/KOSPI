@@ -410,6 +410,75 @@ const MANIFEST = JSON.stringify({ name: "시초라이브", short_name: "시초�
   icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" }] });
 const SW = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',()=>{});";
 
+// ===== 경제 캘린더 (한국 포함) =====
+// FMP_KEY 가 있으면 Financial Modeling Prep 에서 한국·미국·중국·일본·유럽 일정(결과/예측/이전)을 받고,
+// 없거나 실패하면 Forex Factory 무료 일정(한국 없음, 결과 없음)으로 대신해요.
+const EC_COUNTRIES = new Set(["US", "KR", "CN", "JP", "EU", "DE", "FR", "GB"]);
+const FF_CCY = { USD: "US", EUR: "EU", JPY: "JP", CNY: "CN", GBP: "GB" };
+// 공식 발표 일정(직접 입력): 국가데이터처 「2026년 12월 보도계획」, 한국은행 금통위 일정(2027.1.14), 미국 BLS·BEA·연준 12월 일정.
+// [한국시간 "YYYY-MM-DDTHH:MM", 나라, 제목, 별(1~3), 결과, 예측, 이전, 시각미정(true면 시각은 정렬용)]
+// 한국 일정이 데이터 제공처(FMP)에 없을 때, 미국 일정이 Forex Factory에 없을 때만 대신 쓰여요. 일정이 바뀌거나 새 달이 되면 여기에 추가하세요.
+const STATIC_EVENTS = [
+  ["2026-12-02T08:00", "KR", "11월 소비자물가동향 (전년동월)", 3, "2.7%", "", ""],
+  ["2026-12-09T08:00", "KR", "3분기 국민소득(잠정) · 한국은행", 3, "", "", ""],
+  ["2026-12-16T08:00", "KR", "11월 고용동향", 3, "", "", ""],
+  ["2026-12-22T09:00", "KR", "11월 생산자물가(잠정) · 한국은행", 2, "", "", "", true],
+  ["2026-12-24T09:00", "KR", "12월 소비자동향조사 · 한국은행", 2, "", "", "", true],
+  ["2026-12-29T09:00", "KR", "12월 기업경기조사·경제심리지수 · 한국은행", 2, "", "", "", true],
+  ["2026-12-29T12:00", "KR", "3분기 실질 지역내총생산(잠정)", 1, "", "", ""],
+  ["2026-12-30T08:00", "KR", "11월 산업활동동향", 2, "", "", ""],
+  ["2026-12-31T08:00", "KR", "12월 및 연간 소비자물가동향", 3, "", "", ""],
+  ["2027-01-14T10:00", "KR", "한국은행 기준금리 결정 (금통위)", 3, "", "", "3.25%", true],
+  ["2026-12-04T00:00", "US", "ISM 비제조업 PMI (11월)", 3, "", "54.5", "54.5"],
+  ["2026-12-04T00:00", "US", "ISM 비제조업 물가지수 (11월)", 3, "", "", "73.0"],
+  ["2026-12-04T00:00", "US", "ISM 비제조업 고용지수 (11월)", 2, "", "", "51.4"],
+  ["2026-12-04T22:30", "US", "비농업 고용 (11월)", 3, "", "", ""],
+  ["2026-12-04T22:30", "US", "실업률 (11월)", 3, "", "", ""],
+  ["2026-12-10T04:00", "US", "FOMC 금리 결정 (12월 8~9일 회의)", 3, "", "", "3.75~4.00%"],
+  ["2026-12-10T22:30", "US", "소비자물가(CPI) (11월)", 3, "", "", ""],
+  ["2026-12-15T22:30", "US", "생산자물가(PPI) (11월)", 2, "", "", ""],
+  ["2026-12-16T22:30", "US", "소매판매 (11월)", 3, "", "", ""],
+  ["2026-12-23T22:30", "US", "GDP 3분기 확정치", 3, "", "", ""],
+  ["2026-12-23T22:30", "US", "PCE 물가 (11월)", 3, "", "", ""],
+];
+function withStatic(events) {
+  const have = c => events.some(e => e.country === c), used = [];
+  const add = STATIC_EVENTS.filter(([, c]) => { if (have(c)) return false; if (!used.includes(c)) used.push(c); return true; })
+    .map(([t, country, title, stars, actual, forecast, previous, tbd]) => ({ ts: Date.parse(t + ":00+09:00"), country, title, stars, actual, forecast, previous, tbd: !!tbd }));
+  return { events: events.concat(add), staticFor: used };
+}
+async function econ() {
+  const errors = [], key = process.env.FMP_KEY;
+  const day = ms => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
+  const val = x => (x === null || x === undefined || x === "") ? "" : String(x);
+  if (key) {
+    try {
+      const url = "https://financialmodelingprep.com/stable/economic-calendar?from=" + day(Date.now() - 2 * 86400000) + "&to=" + day(Date.now() + 15 * 86400000) + "&apikey=" + encodeURIComponent(key);
+      const r = await fetch(url, UA), j = await r.json();
+      if (!Array.isArray(j)) throw new Error(String((j && (j["Error Message"] || j.message || j.error)) || ("HTTP " + r.status)).slice(0, 120));
+      const events = j.map(e => {
+        const unit = e.unit ? String(e.unit) : "", f = x => { const s = val(x); return s && unit && !s.endsWith(unit) ? s + unit : s; };
+        return { ts: Date.parse(String(e.date).replace(" ", "T") + "Z"), country: String(e.country || "").toUpperCase(), title: String(e.event || ""),
+          stars: /^high$/i.test(e.impact) ? 3 : /^medium$/i.test(e.impact) ? 2 : 1, actual: f(e.actual), forecast: f(e.estimate), previous: f(e.previous) };
+      }).filter(e => isFinite(e.ts) && EC_COUNTRIES.has(e.country) && e.title);
+      return { source: "FMP", ...withStatic(events), errors };
+    } catch (e) { errors.push("FMP: " + String(e.message || e).slice(0, 120)); }
+  } else errors.push("FMP_KEY가 없어서 '결과' 값은 비어 있어요");
+  const events = [];
+  for (const w of ["thisweek", "nextweek"]) {
+    try {
+      const r = await fetch("https://nfs.faireconomy.media/ff_calendar_" + w + ".json", UA);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const j = await r.json();
+      if (!Array.isArray(j)) throw new Error("형식이 달라요");
+      for (const e of j) { const c = FF_CCY[e.country]; if (!c) continue;
+        events.push({ ts: Date.parse(e.date), country: c, title: String(e.title || ""), stars: e.impact === "High" ? 3 : e.impact === "Medium" ? 2 : 1, actual: "", forecast: val(e.forecast), previous: val(e.previous) }); }
+    } catch (e) { errors.push("Forex Factory " + w + ": " + String(e.message || e).slice(0, 60)); }
+  }
+  return { source: "Forex Factory", ...withStatic(events.filter(e => isFinite(e.ts))), errors };
+}
+// ===== /econ =====
+
 // 인터넷에 올릴 때를 위한 비밀번호: 환경변수 SITE_PASSWORD 를 설정하면 접속 시 비밀번호 창이 떠요 (아이디는 아무거나).
 const crypto = require("crypto");
 const sha = v => crypto.createHash("sha256").update(String(v)).digest();
@@ -445,6 +514,7 @@ http.createServer(async (req, res) => {
       if (!SIM_STOCKS[code]) return send(400, "application/json", JSON.stringify({ error: "알 수 없는 종목" }));
       return send(200, "application/json", JSON.stringify(await cached("sim" + code + days, 300000, () => simData(code, days))));
     }
+    if (req.url === "/api/econ") return send(200, "application/json", JSON.stringify(await cached("econ", 300000, econ)));
     if (req.url === "/api/calendar") return send(200, "application/json", JSON.stringify(await cached("cal", 1800000, calendar)));
     send(200, "text/html", fs.readFileSync(path.join(__dirname, "index.html")));
   } catch (e) { send(500, "application/json", JSON.stringify({ error: String(e) })); }

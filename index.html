@@ -536,31 +536,69 @@ const ECON_KO = [[/Core CPI/i, "근원 소비자물가(Core CPI)"], [/\bCPI\b/, 
   [/Retail Sales/i, "소매판매"], [/GDP/, "GDP"], [/ISM.*Manufacturing/i, "ISM 제조업"], [/ISM.*Services/i, "ISM 서비스업"], [/Jobless Claims|Unemployment Claims/i, "신규 실업수당 청구"],
   [/Powell|Fed Chair/i, "파월 의장 발언"], [/Crude Oil Inventories/i, "원유 재고"], [/JOLTS/i, "JOLTS 구인"], [/ADP/i, "ADP 고용"], [/Consumer (Confidence|Sentiment)/i, "소비자 신뢰·심리"]];
 const ECON_CTRY = { USD: "미국", KRW: "한국", CNY: "중국", JPY: "일본", EUR: "유로존" };
+const ECON_KO2 = [
+  [/ISM.*(Non-?Manufacturing|Services).*Prices/i, "ISM 비제조업 물가지수"], [/ISM.*(Non-?Manufacturing|Services).*Employment/i, "ISM 비제조업 고용지수"],
+  [/ISM.*(Non-?Manufacturing|Services).*(PMI|Index)/i, "ISM 비제조업 PMI"], [/ISM.*Manufacturing.*PMI/i, "ISM 제조업 PMI"],
+  [/Interest Rate Decision|Rate Decision/i, "기준금리 결정"], [/Balance of Trade|Trade Balance/i, "무역수지"], [/Exports/i, "수출"], [/Imports/i, "수입"],
+  [/Industrial Production/i, "산업생산"], [/Durable Goods/i, "내구재 주문"], [/Factory Orders/i, "공장주문"], [/Housing Starts/i, "주택착공"], [/Building Permits/i, "건축허가"],
+  [/Current Account/i, "경상수지"], [/Business (Confidence|Survey)/i, "기업경기"], [/Inflation Rate|Consumer Price/i, "소비자물가"], [/Manufacturing PMI/i, "제조업 PMI"], [/Services PMI/i, "서비스업 PMI"],
+  [/Unemployment/i, "실업"], [/Employment|Payrolls/i, "고용"],
+];
+const FLAG = { US: "🇺🇸", KR: "🇰🇷", CN: "🇨🇳", JP: "🇯🇵", EU: "🇪🇺", DE: "🇩🇪", FR: "🇫🇷", GB: "🇬🇧" };
+const MON = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
 function EconCalendar() {
-  const COUNTRIES = [["major", "주요국", "kr,us,cn,jp,eu"], ["kr", "🇰🇷 한국", "kr"], ["us", "🇺🇸 미국", "us"], ["cn", "🇨🇳 중국", "cn"], ["jp", "🇯🇵 일본", "jp"], ["eu", "🇪🇺 유로존", "eu"], ["all", "전체", "ar,au,br,ca,cn,fr,de,in,id,it,jp,kr,mx,ru,sa,za,tr,gb,us,eu"]];
-  const STARS = [["1", "★★★"], ["0", "★★"], ["-1", "★"]];
-  const [ctry, setCtry] = useState("major"), [imp, setImp] = useState({ "1": true, "0": true, "-1": false });
-  const ref = useRef(null);
+  const [d, setD] = useState(null), [err, setErr] = useState(null);
+  const [range, setRange] = useState("today"), [stars, setStars] = useState({ 3: true, 2: true, 1: false }), [ctry, setCtry] = useState("all");
+  const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const el = ref.current; if (!el) return; el.innerHTML = "";
-    const box = document.createElement("div"); box.className = "tradingview-widget-container__widget"; el.appendChild(box);
-    const sc = document.createElement("script"); sc.src = "https://s3.tradingview.com/external-embedding/embed-widget-events.js"; sc.async = true;
-    const on = ["-1", "0", "1"].filter(k => imp[k]);
-    sc.innerHTML = JSON.stringify({ colorTheme: "dark", isTransparent: true, width: "100%", height: "560", locale: "kr", importanceFilter: (on.length ? on : ["-1", "0", "1"]).join(","), countryFilter: COUNTRIES.find(c => c[0] === ctry)[2] });
-    el.appendChild(sc);
-  }, [ctry, imp]);
-  const pill = on => "text-xs px-3 py-1 rounded-full border " + (on ? "border-slate-300 bg-slate-200 text-slate-900 font-semibold" : "border-slate-700 text-slate-300 hover:bg-slate-800");
+    const load = async () => { try { setD(await (await fetch("/api/econ")).json()); setErr(null); } catch (e) { setErr("서버 연결 실패"); } };
+    load(); const t = setInterval(load, 300000), t2 = setInterval(() => setNow(Date.now()), 30000);
+    return () => { clearInterval(t); clearInterval(t2); };
+  }, []);
+  const kd = ts => new Date(ts + 9 * 3600000), dkey = ts => kd(ts).toISOString().slice(0, 10), dk = off => dkey(now + off * 86400000);
+  const mon = (kd(now).getUTCDay() + 6) % 7; // 이번 주 월요일은 며칠 전인지
+  const RANGES = [["yday", "어제", () => [dk(-1)]], ["today", "오늘", () => [dk(0)]], ["tmr", "내일", () => [dk(1)]],
+    ["week", "이번주", () => [0, 1, 2, 3, 4, 5, 6].map(i => dk(i - mon))], ["next", "다음주", () => [0, 1, 2, 3, 4, 5, 6].map(i => dk(7 - mon + i))]];
+  const keys = RANGES.find(r => r[0] === range)[2]();
+  const inC = e => ctry === "all" || (ctry === "EU" ? ["EU", "DE", "FR", "GB"].includes(e.country) : e.country === ctry);
+  const list = (d && d.events ? d.events : []).filter(e => keys.includes(dkey(e.ts)) && stars[e.stars] && inC(e)).sort((a, b) => a.ts - b.ts);
+  const next = list.find(e => e.ts > now && !e.tbd);
+  const mins = next ? Math.max(0, Math.round((next.ts - now) / 60000)) : 0;
+  const tl = ts => { const x = kd(ts), h = x.getUTCHours(), m = x.getUTCMinutes(); return (h < 12 ? "오전 " : "오후 ") + (h % 12 === 0 ? 12 : h % 12) + ":" + String(m).padStart(2, "0"); };
+  const dh = k => k.slice(5).replace("-", ".") + " " + "일월화수목금토"[new Date(k + "T00:00:00Z").getUTCDay()];
+  const ko = t => { const m = [...ECON_KO2, ...ECON_KO].find(([re]) => re.test(t)); if (!m) return t; const mm = /\((Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\)\s*$/.exec(t); return m[1] + (mm ? " (" + MON[mm[1]] + "월)" : ""); };
+  const v = x => (x === "" || x == null ? "-" : x);
+  const pill = on => "text-xs px-3.5 py-1.5 rounded-full border whitespace-nowrap " + (on ? "border-slate-100 bg-slate-100 text-slate-900 font-semibold" : "border-slate-700 text-slate-300 hover:bg-slate-800");
+  const days = [...new Set(list.map(e => dkey(e.ts)))];
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-      <div className="font-semibold mb-1">경제 캘린더 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">TradingView · 한국시간 · 결과/예측/이전</span></div>
-      <div className="text-[11px] text-slate-500 mb-3">나라와 중요도(★)를 골라 보세요. 발표 시각과 수치는 TradingView 데이터이고, 지연되거나 바뀔 수 있어요.</div>
-      <div className="flex flex-wrap items-center gap-2 mb-2">
-        {COUNTRIES.map(([k, n]) => <button key={k} onClick={() => setCtry(k)} className={pill(ctry === k)}>{n}</button>)}
+      <div className="font-semibold mb-1">경제 캘린더 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">한국시간 · 결과/예측/이전</span></div>
+      <div className="flex gap-2 overflow-x-auto pb-1 mt-2">{RANGES.map(([k, n]) => <button key={k} onClick={() => setRange(k)} className={pill(range === k)}>{n}</button>)}</div>
+      <div className="flex flex-wrap items-center gap-2 mt-2">
+        {[[3, "★★★"], [2, "★★"], [1, "★"]].map(([k, n]) => <button key={k} onClick={() => setStars(p => ({ ...p, [k]: !p[k] }))} className={pill(!!stars[k])}>{n}</button>)}
+        <span className="text-slate-700">|</span>
+        {[["all", "전체"], ["KR", "🇰🇷 한국"], ["US", "🇺🇸 미국"], ["CN", "🇨🇳 중국"], ["JP", "🇯🇵 일본"], ["EU", "🇪🇺 유럽"]].map(([k, n]) => <button key={k} onClick={() => setCtry(k)} className={pill(ctry === k)}>{n}</button>)}
       </div>
-      <div className="flex flex-wrap items-center gap-2 mb-3">
-        {STARS.map(([k, n]) => <button key={k} onClick={() => setImp(p => ({ ...p, [k]: !p[k] }))} className={pill(!!imp[k])}>{n}</button>)}
-      </div>
-      <div ref={ref} className="tradingview-widget-container" style={{ minHeight: 560 }} />
+      {err && <div className="text-sm text-amber-400 mt-3">{err}</div>}
+      {!err && !d && <div className="text-sm text-slate-500 mt-3">불러오는 중…</div>}
+      {next && <div className="mt-3 rounded-full text-center text-xs py-1.5" style={{ background: "#9f2a2a", color: "#fff" }}><b>다음 일정까지</b> <span style={{ opacity: 0.85 }}>{mins >= 60 ? Math.floor(mins / 60) + "시간 " : ""}{mins % 60}분 남음</span></div>}
+      {d && list.length === 0 && <div className="text-sm text-slate-400 mt-4">조건에 맞는 일정이 없어요.{d.staticFor && d.staticFor.length ? " (직접 넣은 공식 일정은 한국은 2027년 1월 14일까지, 미국은 2026년 12월까지예요)" : ""}</div>}
+      {days.map(k => (
+        <div key={k} className="mt-4">
+          <div className="text-base font-bold mb-1">{dh(k)}</div>
+          {list.filter(e => dkey(e.ts) === k).map((e, i) => (
+            <div key={i} className="flex gap-3 py-3 border-t border-slate-800" style={{ opacity: e.ts < now ? 0.55 : 1 }}>
+              <div className="w-8 shrink-0 text-center"><div className="text-xl leading-none">{FLAG[e.country] || e.country}</div><div className="text-[9px] tracking-tighter mt-1">{[1, 2, 3].map(n => <span key={n} style={{ color: n <= e.stars ? "#fff" : "#444" }}>★</span>)}</div></div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm text-slate-300">{e.tbd ? "시각 미정" : tl(e.ts)}</div>
+                <div className="text-base font-semibold">{ko(e.title)}{ko(e.title) !== e.title && <span className="text-slate-600 text-xs font-normal ml-1">{e.title}</span>}</div>
+                <div className="flex flex-wrap gap-x-5 gap-y-0.5 text-xs text-slate-500 mt-1 tabular-nums">
+                  <span>결과: <span className="text-slate-100">{v(e.actual)}</span></span><span>예측: <span className="text-slate-300">{v(e.forecast)}</span></span><span>이전: <span className="text-slate-300">{v(e.previous)}</span></span>
+                </div>
+              </div>
+            </div>))}
+        </div>))}
+      {d && <div className="text-[11px] text-slate-600 mt-3">출처: {d.source}{d.staticFor && d.staticFor.length ? " + 공식 발표 일정(" + d.staticFor.map(c => c === "KR" ? "국가데이터처·한국은행" : "BLS·BEA·연준").join(", ") + ", 결과값 없음)" : ""}{d.errors && d.errors.length ? " · " + d.errors.join(" / ") : ""}. 발표 시각과 수치는 지연되거나 바뀔 수 있어요.</div>}
     </div>
   );
 }
