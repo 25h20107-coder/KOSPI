@@ -100,7 +100,10 @@ const MOCK_NEWS = [
   { category:"지정학", headline:"러시아·우크라이나 휴전안 논의 재점화…유럽 증시 리스크온 분위기", impact:"위험자산 선호 개선, 방산주는 차익실현 매물 출회 가능", time:"23분 전", url:"#" },
   { category:"수급", headline:"외국인 코스피 3거래일 연속 순매수…삼성전기 등 AI 기판주에 자금 집중", impact:"대형 IT 중심 수급 개선, 환율 안정 시 매수세 이어질 전망", time:"38분 전", url:"#" },
 ];
-async function fetchNews() { try { return await (await fetch("/api/news")).json(); } catch (e) { return []; } }
+async function fetchNews() {
+  try { const j = await (await fetch("/api/news")).json(); const a = Array.isArray(j) ? j : (j.items || []); a.errors = Array.isArray(j) ? [] : (j.errors || []); return a; }
+  catch (e) { const a = []; a.errors = ["서버 연결 실패"]; return a; }
+}
 
 /* ============ 유틸 ============ */
 const fmt = (v, d) => v.toLocaleString("ko-KR", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -149,6 +152,7 @@ function NewsList({ news }) {
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900">
       <div className="px-4 py-3 border-b border-slate-800 font-semibold flex items-center gap-2">실시간 AI 경제 뉴스 헤드라인 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">AI 요약</span></div>
+      {news.errors && news.length === 0 && <div className="px-4 py-4 text-sm text-slate-400">뉴스를 불러오지 못했어요. 잠시 뒤 새로고침해 보세요.<div className="text-[11px] text-amber-400 mt-1 break-all">{news.errors.join(" / ")}</div></div>}
       <ul className="divide-y divide-slate-800">
         {news.map((n, i) => (
           <li key={i} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-2">
@@ -533,42 +537,38 @@ const ECON_KO = [[/Core CPI/i, "근원 소비자물가(Core CPI)"], [/\bCPI\b/, 
   [/Powell|Fed Chair/i, "파월 의장 발언"], [/Crude Oil Inventories/i, "원유 재고"], [/JOLTS/i, "JOLTS 구인"], [/ADP/i, "ADP 고용"], [/Consumer (Confidence|Sentiment)/i, "소비자 신뢰·심리"]];
 const ECON_CTRY = { USD: "미국", KRW: "한국", CNY: "중국", JPY: "일본", EUR: "유로존" };
 function EconCalendar() {
-  const [d, setD] = useState(null), [err, setErr] = useState(null);
+  const COUNTRIES = [["major", "주요국", "kr,us,cn,jp,eu"], ["kr", "🇰🇷 한국", "kr"], ["us", "🇺🇸 미국", "us"], ["cn", "🇨🇳 중국", "cn"], ["jp", "🇯🇵 일본", "jp"], ["eu", "🇪🇺 유로존", "eu"], ["all", "전체", "ar,au,br,ca,cn,fr,de,in,id,it,jp,kr,mx,ru,sa,za,tr,gb,us,eu"]];
+  const STARS = [["1", "★★★"], ["0", "★★"], ["-1", "★"]];
+  const [ctry, setCtry] = useState("major"), [imp, setImp] = useState({ "1": true, "0": true, "-1": false });
+  const ref = useRef(null);
   useEffect(() => {
-    const load = async () => { try { const j = await (await fetch("/api/calendar")).json(); if (j.error) setErr(j.error); else { setD(j); setErr(null); } } catch (e) { setErr("서버 연결 실패"); } };
-    load(); const t = setInterval(load, 600000); return () => clearInterval(t);
-  }, []);
-  const k = ts => new Date(ts + 9 * 3600000), dayKey = ts => k(ts).toISOString().slice(0, 10), now = Date.now();
-  const days = [0, 1, 2].map(i => dayKey(now + i * 86400000)), lab = ["오늘", "내일", "모레"];
-  const ev = d && d.events ? d.events.filter(e => days.includes(dayKey(e.ts))) : [];
-  const ko = t => { const m = ECON_KO.find(([re]) => re.test(t)); return m ? m[1] : t; };
-  const hm = ts => { const x = k(ts); return String(x.getUTCHours()).padStart(2, "0") + ":" + String(x.getUTCMinutes()).padStart(2, "0"); };
+    const el = ref.current; if (!el) return; el.innerHTML = "";
+    const box = document.createElement("div"); box.className = "tradingview-widget-container__widget"; el.appendChild(box);
+    const sc = document.createElement("script"); sc.src = "https://s3.tradingview.com/external-embedding/embed-widget-events.js"; sc.async = true;
+    const on = ["-1", "0", "1"].filter(k => imp[k]);
+    sc.innerHTML = JSON.stringify({ colorTheme: "dark", isTransparent: true, width: "100%", height: "560", locale: "kr", importanceFilter: (on.length ? on : ["-1", "0", "1"]).join(","), countryFilter: COUNTRIES.find(c => c[0] === ctry)[2] });
+    el.appendChild(sc);
+  }, [ctry, imp]);
+  const pill = on => "text-xs px-3 py-1 rounded-full border " + (on ? "border-slate-300 bg-slate-200 text-slate-900 font-semibold" : "border-slate-700 text-slate-300 hover:bg-slate-800");
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-      <div className="font-semibold mb-1">경제 일정 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">오늘~모레 · 한국시간 · 중요도 높음/보통</span></div>
-      <div className="text-[11px] text-slate-500 mb-3">미국·한국·중국·일본·유로존 지표만 보여줘요. 일정은 Forex Factory 무료 데이터이고, 발표 시각이 바뀔 수 있어요. 한국 금통위 등 일부는 빠질 수 있어요.</div>
-      {err && <div className="text-sm text-amber-400">{err}</div>}
-      {!err && !d && <div className="text-sm text-slate-500">불러오는 중…</div>}
-      {d && ev.length === 0 && <div className="text-sm text-slate-400">{d.events && d.events.length ? "오늘~모레에는 주요 일정이 없어요." : "일정을 못 가져왔어요. " + ((d.errors || []).join(" / "))}</div>}
-      {d && days.map((dk, i) => { const list = ev.filter(e => dayKey(e.ts) === dk); return list.length ? (
-        <div key={dk} className="mb-2">
-          <div className="text-xs text-slate-400 mb-1">{lab[i]} <span className="text-slate-600">{dk.slice(5).replace("-", "/")}</span></div>
-          {list.map((e, j) => <div key={j} className={"flex items-baseline gap-2 text-sm py-1 border-t border-slate-800 " + (e.ts < now ? "opacity-50" : "")}>
-            <span className="tabular-nums text-slate-300 w-11 shrink-0">{hm(e.ts)}</span>
-            <span className="text-[10px] px-1.5 rounded shrink-0" style={{ background: e.impact === "High" ? "#7f1d1d" : "#1e293b", color: e.impact === "High" ? "#fecaca" : "#94a3b8" }}>{e.impact === "High" ? "중요" : "보통"}</span>
-            <span className="text-slate-500 text-xs shrink-0 w-10">{ECON_CTRY[e.country] || e.country}</span>
-            <span className="min-w-0 flex-1 truncate">{ko(e.title)}{ko(e.title) !== e.title && <span className="text-slate-600 text-xs ml-1">{e.title}</span>}</span>
-            <span className="text-xs text-slate-500 tabular-nums shrink-0 text-right">{e.forecast ? "예상 " + e.forecast : ""}{e.forecast && e.previous ? " · " : ""}{e.previous ? "이전 " + e.previous : ""}</span>
-          </div>)}
-        </div>) : null; })}
+      <div className="font-semibold mb-1">경제 캘린더 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">TradingView · 한국시간 · 결과/예측/이전</span></div>
+      <div className="text-[11px] text-slate-500 mb-3">나라와 중요도(★)를 골라 보세요. 발표 시각과 수치는 TradingView 데이터이고, 지연되거나 바뀔 수 있어요.</div>
+      <div className="flex flex-wrap items-center gap-2 mb-2">
+        {COUNTRIES.map(([k, n]) => <button key={k} onClick={() => setCtry(k)} className={pill(ctry === k)}>{n}</button>)}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        {STARS.map(([k, n]) => <button key={k} onClick={() => setImp(p => ({ ...p, [k]: !p[k] }))} className={pill(!!imp[k])}>{n}</button>)}
+      </div>
+      <div ref={ref} className="tradingview-widget-container" style={{ minHeight: 560 }} />
     </div>
   );
 }
 
-const USD_IDS = ["EWY"]; // 미국 상장 ETF를 추종하는 상품은 원화 환산 없이 달러로 표시
+const USD_IDS = ["EWY", "SOXX"]; // 미국 상장 ETF를 추종하는 상품은 원화 환산 없이 달러로 표시
 const PERP_CARDS = [
   { id: "005930", name: "삼성전자 선물" }, { id: "000660", name: "SK하이닉스 선물" }, { id: "005380", name: "현대차 선물" },
-  { id: "009150", name: "삼성전기 선물" }, { id: "EWY", name: "EWY 선물", sub: "한국 ETF" },
+  { id: "009150", name: "삼성전기 선물" }, { id: "EWY", name: "EWY 선물", sub: "한국 ETF" }, { id: "SOXX", name: "SOXX 선물", sub: "반도체 ETF" },
 ];
 const GRID_IDS = ["US10Y", "WTI", "USDKRW", "EWY", "NQ", "SOX", "ES", "VIX", "DXY", "SOXX", "KOSPI", "K200F"]; // 위쪽 카드 순서 (한국 종목 현물 카드는 숨김)
 function PerpCard({ p, item, fx, spot, hist }) {
@@ -684,7 +684,7 @@ function App() {
   };
   // 1순위: 내 브라우저가 바이낸스에 직접 연결 (서버 IP 차단과 상관없음). 웹소켓 → 안 되면 REST 순서로 시도
   useEffect(() => {
-    const SYMS = { "005930": "SAMSUNGUSDT", "000660": "SKHYNIXUSDT", "005380": "HYUNDAIUSDT", "009150": "SAMSUNGEMUSDT", EWY: "EWYUSDT" };
+    const SYMS = { "005930": "SAMSUNGUSDT", "000660": "SKHYNIXUSDT", "005380": "HYUNDAIUSDT", "009150": "SAMSUNGEMUSDT", EWY: "EWYUSDT", SOXX: "SOXXUSDT" };
     const RE = { "009150": /^(SEMCO|SAMSUNGEM|SAMSUNGELEC|SAMSUNGELMECH)/i };
     const byS = {}; for (const id in SYMS) byS[SYMS[id]] = id;
     const cur = {}; let ws = null, off = false, retry = null, tick = 0, wsAt = 0, wsInfo = "웹소켓 시작 전", restInfo = "";

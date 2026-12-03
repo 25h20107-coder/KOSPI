@@ -224,7 +224,8 @@ const PERP = {
   "000660": ["SKHYNIXUSDT", /^SKHYNIX/i],
   "005380": ["HYUNDAIUSDT", /^HYUNDAI/i],
   "009150": [null, /^(SEMCO|SAMSUNGEM|SAMSUNGELEC|SAMSUNGELMECH)/i], // 삼성전기: 바이낸스 상품 목록에서 이름으로 자동 검색
-  EWY: ["EWYUSDT", /^EWY/i]
+  EWY: ["EWYUSDT", /^EWY/i],
+  SOXX: ["SOXXUSDT", /^SOXXUSDT$/i] // 반도체 ETF(iShares) 무기한 선물
 };
 // 바이낸스는 요청이 너무 많으면 IP를 잠깐 차단해요. 그래서 "전체 시세를 한 번에" 받아서 3초 동안 재사용하고,
 // 차단되면 풀릴 때까지 기다렸다가 다시 시도해요 (그동안은 Bybit 값).
@@ -326,23 +327,46 @@ const cat = t => (CATS.find(([, re]) => re.test(t)) || ["시황"])[0];
 const ago = d => { const m = Math.max(0, Math.round((Date.now() - new Date(d)) / 60000));
   return m < 1 ? "방금 전" : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.floor(m / 60)}시간 전` : `${Math.floor(m / 1440)}일 전`; };
 
-async function news() {
-  if (process.env.NAVER_ID) { // 네이버 검색 API
-    const r = await fetch("https://openapi.naver.com/v1/search/news.json?query=" + encodeURIComponent("코스피 증시") + "&display=5&sort=date",
-      { headers: { "X-Naver-Client-Id": process.env.NAVER_ID, "X-Naver-Client-Secret": process.env.NAVER_SECRET } });
-    return (await r.json()).items.map(i => { const h = decode(i.title);
-      return { category: cat(h), headline: h, impact: decode(i.description).slice(0, 80), time: ago(i.pubDate), url: i.originallink || i.link }; });
-  }
-  // 기본: 구글 뉴스 RSS (키 불필요)
-  const q = encodeURIComponent("코스피 OR 연준 OR 반도체 OR 환율 OR 유가 when:1d");
-  const xml = await (await fetch(`https://news.google.com/rss/search?q=${q}&hl=ko&gl=KR&ceid=KR:ko`, UA)).text();
+async function rssItems(url, srcName) {
+  const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", "Accept-Language": "ko-KR,ko;q=0.9" } });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const xml = await r.text();
   const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(m => {
-    const g = tag => (m[1].match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`)) || [])[1] || "";
-    const title = decode(g("title")), src = decode(g("source"));
+    const g = tag => (m[1].match(new RegExp("<" + tag + "[^>]*>([\\s\\S]*?)</" + tag + ">")) || [])[1] || "";
+    const title = decode(g("title")), src = decode(g("source")) || srcName;
     const headline = src && title.endsWith(" - " + src) ? title.slice(0, -(src.length + 3)) : title;
-    return { category: cat(headline), headline, impact: "출처: " + (src || "Google News"), date: g("pubDate"), url: decode(g("link")) };
-  }).sort((a, b) => new Date(b.date) - new Date(a.date));
-  return items.slice(0, 5).map(i => ({ ...i, time: ago(i.date) }));
+    return { category: cat(headline), headline, impact: "출처: " + src, date: g("pubDate"), url: decode(g("link")) || decode(g("guid")) };
+  }).filter(x => x.headline && x.url);
+  if (!items.length) throw new Error("기사가 없어요 (" + xml.slice(0, 40).replace(/\s+/g, " ") + ")");
+  return items;
+}
+// 뉴스: 네이버 API(키가 있을 때) → 구글 뉴스 → 주요 경제지 RSS 순서로 시도하고, 실패 이유도 화면에 보여줘요
+async function news() {
+  const errors = [];
+  if (process.env.NAVER_ID) {
+    try {
+      const r = await fetch("https://openapi.naver.com/v1/search/news.json?query=" + encodeURIComponent("코스피 증시") + "&display=8&sort=date",
+        { headers: { "X-Naver-Client-Id": process.env.NAVER_ID, "X-Naver-Client-Secret": process.env.NAVER_SECRET } });
+      const j = await r.json();
+      if (!Array.isArray(j.items) || !j.items.length) throw new Error(j.errorMessage || "응답 없음");
+      return { items: j.items.map(i => { const h = decode(i.title); return { category: cat(h), headline: h, impact: decode(i.description).slice(0, 80), time: ago(i.pubDate), url: i.originallink || i.link }; }), errors };
+    } catch (e) { errors.push("네이버: " + String(e.message || e).slice(0, 70)); }
+  }
+  const q = encodeURIComponent("코스피 OR 연준 OR 반도체 OR 환율 OR 유가 when:1d");
+  const sources = [
+    ["Google News", "https://news.google.com/rss/search?q=" + q + "&hl=ko&gl=KR&ceid=KR:ko"],
+    ["Google 경제", "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=ko&gl=KR&ceid=KR:ko"],
+    ["연합뉴스", "https://www.yna.co.kr/rss/economy.xml"],
+    ["한국경제", "https://www.hankyung.com/feed/economy"],
+    ["매일경제", "https://www.mk.co.kr/rss/30100041/"],
+  ];
+  for (const [name, url] of sources) {
+    try {
+      const items = (await rssItems(url, name)).sort((a, b) => new Date(b.date) - new Date(a.date));
+      return { items: items.slice(0, 8).map(i => ({ ...i, time: ago(i.date) })), errors };
+    } catch (e) { errors.push(name + ": " + String(e.message || e).slice(0, 70)); }
+  }
+  return { items: [], errors };
 }
 
 // ===== 경제 일정 (Forex Factory 무료 주간 일정 JSON) =====
