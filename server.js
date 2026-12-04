@@ -413,8 +413,8 @@ const SW = "self.addEventListener('install',()=>self.skipWaiting());self.addEven
 // ===== 경제 캘린더 (한국 포함) =====
 // FMP_KEY 가 있으면 Financial Modeling Prep 에서 한국·미국·중국·일본·유럽 일정(결과/예측/이전)을 받고,
 // 없거나 실패하면 Forex Factory 무료 일정(한국 없음, 결과 없음)으로 대신해요.
-const EC_COUNTRIES = new Set(["US", "KR", "CN", "JP", "EU", "DE", "FR", "GB"]);
-const FF_CCY = { USD: "US", EUR: "EU", JPY: "JP", CNY: "CN", GBP: "GB" };
+const EC_COUNTRIES = new Set(["US", "KR"]); // 한국·미국만
+const FF_CCY = { USD: "US" };
 // 공식 발표 일정(직접 입력): 국가데이터처 「2026년 12월 보도계획」, 한국은행 금통위 일정(2027.1.14), 미국 BLS·BEA·연준 12월 일정.
 // [한국시간 "YYYY-MM-DDTHH:MM", 나라, 제목, 별(1~3), 결과, 예측, 이전, 시각미정(true면 시각은 정렬용)]
 // 한국 일정이 데이터 제공처(FMP)에 없을 때, 미국 일정이 Forex Factory에 없을 때만 대신 쓰여요. 일정이 바뀌거나 새 달이 되면 여기에 추가하세요.
@@ -440,71 +440,80 @@ const STATIC_EVENTS = [
   ["2026-12-16T22:30", "US", "소매판매 (11월)", 3, "", "", ""],
   ["2026-12-23T22:30", "US", "GDP 3분기 확정치", 3, "", "", ""],
   ["2026-12-23T22:30", "US", "PCE 물가 (11월)", 3, "", "", ""],
-  // 중앙은행 일정 (ECB·BOJ 공식 일정 기준, 항상 추가 · 같은 일정이 실시간 데이터에 있으면 자동으로 빠져요)
-  // ECB: 12/17 13:45 CET = 한국시간 21:45 / BOJ: 12/17~18 회의, 12/18 결정(발표 시각 미정) / 2027-01-21~22 회의
-  ["2026-12-17T21:45", "EU", "ECB 기준금리 결정", 3, "", "", "", false, true],
-  ["2026-12-18T12:00", "JP", "BOJ 기준금리 결정 (금융정책결정회합 12/17~18)", 3, "", "", "1.25%", true, true],
-  ["2027-01-22T12:00", "JP", "BOJ 기준금리 결정 (금융정책결정회합 1/21~22)", 3, "", "", "", true, true],
 ];
-const CB_RE = /rate|policy|monetary|ecb|boj|fomc|금리|통화정책/i;
 function withStatic(events) {
   const have = c => events.some(e => e.country === c), used = [];
-  // 9번째 값(always)이 true인 일정은 그 나라에 실시간 데이터가 있어도 추가하되, 같은 나라에서 36시간 안에 비슷한 중앙은행 일정이 이미 있으면 건너뛰어요
-  const dup = (c, ts) => events.some(e => e.country === c && Math.abs(e.ts - ts) < 36 * 3600000 && CB_RE.test(e.title));
-  const add = STATIC_EVENTS.filter(([t, c, , , , , , , always]) => {
-    if (always) { if (dup(c, Date.parse(t + ":00+09:00"))) return false; if (!used.includes(c)) used.push(c); return true; }
-    if (have(c)) return false; if (!used.includes(c)) used.push(c); return true; })
+  const add = STATIC_EVENTS.filter(([, c]) => { if (have(c)) return false; if (!used.includes(c)) used.push(c); return true; })
     .map(([t, country, title, stars, actual, forecast, previous, tbd]) => ({ ts: Date.parse(t + ":00+09:00"), country, title, stars, actual, forecast, previous, tbd: !!tbd }));
   return { events: events.concat(add), staticFor: used };
 }
-// Forex Factory 무료 JSON은 요청이 잦으면 HTTP 429로 막혀요. 그래서 주 단위로 30분만 캐시하고, 디스크에도 저장해서
-// (서버가 재시작/잠들었다 깨어나도) 막혔을 땐 마지막으로 받은 값을 그대로 쓰고, 막힌 동안은 15분 쉬었다가 다시 시도해요.
-const FF_FILE = path.join(__dirname, ".ff-cache.json"), ffMem = {};
-try { Object.assign(ffMem, JSON.parse(fs.readFileSync(FF_FILE, "utf8"))); } catch (e) {}
-async function ffWeek(w, errors) {
-  const m = ffMem[w] || (ffMem[w] = { t: 0, data: null, block: 0 }), now = Date.now();
-  if (m.data && now - m.t < 30 * 60000) return m.data;             // 30분 안이면 재사용
-  if (now < m.block) { if (m.data) errors.push("Forex Factory 일시 제한 중이라 저장된 값을 보여줘요"); return m.data; }
-  try {
-    const r = await fetch("https://nfs.faireconomy.media/ff_calendar_" + w + ".json", UA);
-    if (r.status === 429) { m.block = now + 15 * 60000; throw new Error("요청이 너무 많아 잠시 제한됨(429)"); }
-    if (r.status === 404 && w === "nextweek") { m.block = now + 60 * 60000; return m.data; } // 다음 주 일정은 아직 안 올라온 경우가 많아서 조용히 넘어가요
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const j = await r.json();
-    if (!Array.isArray(j)) throw new Error("형식이 달라요");
-    m.data = j; m.t = now; m.block = 0;
-    try { fs.writeFileSync(FF_FILE, JSON.stringify(ffMem)); } catch (e) {}
-    return j;
-  } catch (e) {
-    m.block = Math.max(m.block, now + 5 * 60000); // 실패해도 5분은 다시 두드리지 않기
-    errors.push("Forex Factory " + w + ": " + String(e.message || e).slice(0, 60) + (m.data ? " (저장된 값 사용)" : ""));
-    return m.data;
+const ecVal = x => (x === null || x === undefined || x === "") ? "" : String(x);
+// TradingView 경제 캘린더 (실제치·예상치·이전치 모두 있고 한국도 있어요. 비공식 주소라 막히면 아래 Forex Factory로 넘어가요)
+function tvNum(v, e) {
+  if (v === null || v === undefined || v === "") return "";
+  const n = Number(v); if (!isFinite(n)) return String(v);
+  const unit = e.unit && !/^[A-Za-z]{3}$/.test(e.unit) ? String(e.unit) : "";
+  return String(Math.round(n * 1000) / 1000) + (e.scale || "") + unit;
+}
+async function econTV() {
+  const url = "https://economic-calendar.tradingview.com/events?from=" + new Date(Date.now() - 3 * 86400000).toISOString() + "&to=" + new Date(Date.now() + 16 * 86400000).toISOString() + "&countries=KR%2CUS";
+  const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", Origin: "https://www.tradingview.com", Referer: "https://www.tradingview.com/", Accept: "application/json" } });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const j = await r.json();
+  if (!j || !Array.isArray(j.result)) throw new Error("응답 형식이 달라요");
+  return j.result.filter(e => EC_COUNTRIES.has(e.country) && e.title && isFinite(Date.parse(e.date))).map(e => ({
+    ts: Date.parse(e.date), country: e.country, title: String(e.title) + (e.period ? " (" + e.period + ")" : ""),
+    stars: e.importance >= 1 ? 3 : e.importance === 0 ? 2 : 1, actual: tvNum(e.actual, e), forecast: tvNum(e.forecast, e), previous: tvNum(e.previous, e) }));
+}
+// Forex Factory 무료 일정: 너무 자주 받으면 429(제한)가 걸려서, 30분에 한 번만 받고 마지막 성공 값을 계속 써요
+const ffState = { at: 0, events: [], err: "" };
+async function econFF(errors) {
+  if (Date.now() - ffState.at > 1800000) {
+    ffState.at = Date.now(); const events = []; let err = "";
+    for (const w of ["thisweek", "nextweek"]) {
+      try {
+        const r = await fetch("https://nfs.faireconomy.media/ff_calendar_" + w + ".json", UA);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const j = await r.json();
+        if (!Array.isArray(j)) throw new Error("형식이 달라요");
+        for (const e of j) { const c = FF_CCY[e.country]; if (!c || !isFinite(Date.parse(e.date))) continue;
+          events.push({ ts: Date.parse(e.date), country: c, title: String(e.title || ""), stars: e.impact === "High" ? 3 : e.impact === "Medium" ? 2 : 1, actual: "", forecast: ecVal(e.forecast), previous: ecVal(e.previous) }); }
+      } catch (e) { err = "Forex Factory " + w + ": " + String(e.message || e).slice(0, 60); }
+    }
+    if (events.length) { ffState.events = events; ffState.err = err; } else ffState.err = err || "Forex Factory: 일정이 비어 있어요";
   }
+  if (ffState.err) errors.push(ffState.err + (ffState.events.length ? " (마지막으로 받은 값 사용)" : ""));
+  return ffState.events;
 }
 async function econ() {
   const errors = [], key = process.env.FMP_KEY;
   const day = ms => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
-  const val = x => (x === null || x === undefined || x === "") ? "" : String(x);
-  if (key) {
+  if (key) { // 무료 키를 발급받아 FMP_KEY로 넣으면 가장 먼저 시도해요
     try {
       const url = "https://financialmodelingprep.com/stable/economic-calendar?from=" + day(Date.now() - 2 * 86400000) + "&to=" + day(Date.now() + 15 * 86400000) + "&apikey=" + encodeURIComponent(key);
       const r = await fetch(url, UA), j = await r.json();
       if (!Array.isArray(j)) throw new Error(String((j && (j["Error Message"] || j.message || j.error)) || ("HTTP " + r.status)).slice(0, 120));
       const events = j.map(e => {
-        const unit = e.unit ? String(e.unit) : "", f = x => { const s = val(x); return s && unit && !s.endsWith(unit) ? s + unit : s; };
+        const unit = e.unit ? String(e.unit) : "", f = x => { const s = ecVal(x); return s && unit && !s.endsWith(unit) ? s + unit : s; };
         return { ts: Date.parse(String(e.date).replace(" ", "T") + "Z"), country: String(e.country || "").toUpperCase(), title: String(e.event || ""),
           stars: /^high$/i.test(e.impact) ? 3 : /^medium$/i.test(e.impact) ? 2 : 1, actual: f(e.actual), forecast: f(e.estimate), previous: f(e.previous) };
       }).filter(e => isFinite(e.ts) && EC_COUNTRIES.has(e.country) && e.title);
-      return { source: "FMP", ...withStatic(events), errors };
+      if (events.length) return { source: "FMP", ...withStatic(events), errors };
+      errors.push("FMP: 일정이 비어 있어요");
     } catch (e) { errors.push("FMP: " + String(e.message || e).slice(0, 120)); }
-  } else errors.push("FMP_KEY가 없어서 일부 '결과' 값은 비어 있을 수 있어요");
-  const events = [];
-  for (const w of ["thisweek", "nextweek"]) {
-    const j = await ffWeek(w, errors);
-    for (const e of j || []) { const c = FF_CCY[e.country]; if (!c) continue;
-      events.push({ ts: Date.parse(e.date), country: c, title: String(e.title || ""), stars: e.impact === "High" ? 3 : e.impact === "Medium" ? 2 : 1, actual: val(e.actual), forecast: val(e.forecast), previous: val(e.previous) }); }
   }
-  return { source: "Forex Factory", ...withStatic(events.filter(e => isFinite(e.ts))), errors };
+  let events = [], source = "";
+  if (!process.env.NO_TV) {
+    try { events = await econTV(); if (events.length) source = "TradingView"; else errors.push("TradingView: 일정이 비어 있어요"); }
+    catch (e) { errors.push("TradingView: " + String(e.message || e).slice(0, 80)); }
+  }
+  for (const c of ["US"]) { // 미국 일정이 비면 Forex Factory로 채워요
+    if (!events.some(e => e.country === c)) {
+      const ff = await econFF(errors);
+      if (ff.length) { events = events.concat(ff); source = source ? source + " + Forex Factory" : "Forex Factory"; }
+    }
+  }
+  return { source: source || "공식 발표 일정(직접 입력)", ...withStatic(events.filter(e => isFinite(e.ts))), errors };
 }
 // ===== /econ =====
 

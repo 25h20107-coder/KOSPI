@@ -298,15 +298,6 @@ function SimPanel() {
   );
 }
 
-class Boundary extends React.Component {
-  constructor(p) { super(p); this.state = { e: null }; }
-  static getDerivedStateFromError(e) { return { e }; }
-  componentDidCatch(e) { console.error(this.props.name, e); }
-  render() {
-    if (!this.state.e) return this.props.children;
-    return <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm text-amber-400">{this.props.name} 표시 중 오류가 났어요. <button className="ml-2 px-2.5 py-1 rounded-full border border-slate-700 text-slate-200 hover:bg-slate-800" onClick={() => this.setState({ e: null })}>다시 시도</button><div className="text-[11px] text-slate-500 mt-1 break-all">{String(this.state.e && this.state.e.message || this.state.e)}</div></div>;
-  }
-}
 const kst = t => { const d = new Date((t + 9 * 3600) * 1000), p2 = n => String(n).padStart(2, "0"); return { h: d.getUTCHours(), m: d.getUTCMinutes(), hm: p2(d.getUTCHours()) + ":" + p2(d.getUTCMinutes()), md: p2(d.getUTCMonth() + 1) + "/" + p2(d.getUTCDate()) }; };
 // 차트 탭: [id, 이름]
 const CH_GROUPS = [
@@ -392,10 +383,9 @@ function ChartPanel({ quotes, perps }) {
       let best = null, bd = 1e9; pos.forEach(q => { const dd = Math.abs(q.s - s); if (dd < bd) { bd = dd; best = q.b; } });
       setHover(bd <= 2 && best ? best.t : null);
     };
-    const hbar = hover != null ? bars.find(b => b.t === hover) : null; // 5초마다 데이터가 새로 오므로 객체 대신 시각으로 찾아요
-    const hb = hbar || last, hk = kst(hb.t);
+    const hov = hover != null ? (bars.find(b => b.t === hover) || null) : null, hb = hov || last, hk = kst(hb.t);
     const day = { o: bars[0].o, h: Math.max(...bars.map(b => b.h)), l: Math.min(...bars.map(b => b.l)), c: price };
-    const show = hbar ? hb : day;
+    const show = hov ? hb : day;
     const kind = krxFixed ? "5분봉 (오늘)" : rng === "5d" ? "15분봉 (5일)" : mode === "bn" ? "5분봉 (최근 24시간)" : "5분봉 (최근 거래일)";
     const vs = rng === "5d" ? " (5일 전 대비)" : (mode === "bn" ? " (24시간 전 대비)" : "");
     body = (
@@ -411,8 +401,8 @@ function ChartPanel({ quotes, perps }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-x-4 text-xs tabular-nums mb-2 text-slate-300">
-          <span className="text-slate-500">{hbar ? "이 봉" : (rng === "5d" ? "5일" : mode === "bn" ? "24시간" : "오늘")}</span>
-          {hbar && <span><span className="text-slate-500 mr-1">시간</span>{(krxFixed ? "" : hk.md + " ") + hk.hm}</span>}
+          <span className="text-slate-500">{hov ? "이 봉" : (rng === "5d" ? "5일" : mode === "bn" ? "24시간" : "오늘")}</span>
+          {hov && <span><span className="text-slate-500 mr-1">시간</span>{(krxFixed ? "" : hk.md + " ") + hk.hm}</span>}
           <span><span className="text-slate-500 mr-1">시</span>{fmt(show.o, dec)}</span>
           <span><span className="text-slate-500 mr-1">고</span><span style={{ color: UP }}>{fmt(show.h, dec)}</span></span>
           <span><span className="text-slate-500 mr-1">저</span><span style={{ color: DOWN }}>{fmt(show.l, dec)}</span></span>
@@ -427,7 +417,7 @@ function ChartPanel({ quotes, perps }) {
             <line x1={padL} x2={w - padR} y1={y(price)} y2={y(price)} stroke={c} strokeDasharray="1 3" />
             <rect x={w - padR + 2} y={y(price) - 9} width={padR - 4} height="18" rx="3" fill={c} />
             <text x={w - padR + 6} y={y(price) + 4} fontSize="11" fill="#fff" fontWeight="700">{fmt(price, dec)}</text>
-            {hbar ? (() => { const hp = pos.find(q => q.b === hbar); return hp ? <line x1={x(hp.s)} x2={x(hp.s)} y1={padT} y2={H - padB} stroke="#e2e8f0" opacity="0.5" /> : null; })() : null}
+            {hov && pos.find(q => q.b === hov) ? <line x1={x(pos.find(q => q.b === hov).s)} x2={x(pos.find(q => q.b === hov).s)} y1={padT} y2={H - padB} stroke="#e2e8f0" opacity="0.5" /> : null}
           </svg>
         </div>
       </div>
@@ -554,6 +544,9 @@ const ECON_KO2 = [
   [/Current Account/i, "경상수지"], [/Business (Confidence|Survey)/i, "기업경기"], [/Inflation Rate|Consumer Price/i, "소비자물가"], [/Manufacturing PMI/i, "제조업 PMI"], [/Services PMI/i, "서비스업 PMI"],
   [/Unemployment/i, "실업"], [/Employment|Payrolls/i, "고용"],
 ];
+ECON_KO2.unshift([/Initial Jobless Claims/i, "신규 실업수당 청구"], [/Nonfarm Payrolls|Non Farm Payrolls/i, "비농업 고용"], [/Core PCE/i, "근원 PCE 물가"], [/Core Inflation|Core CPI/i, "근원 소비자물가"],
+  [/Fed Interest Rate|Fed Funds|FOMC.*(Rate|Decision)/i, "FOMC 기준금리 결정"], [/BoK Interest Rate|BOK Interest Rate/i, "한국은행 기준금리 결정"], [/Michigan.*Sentiment/i, "미시간대 소비자심리"],
+  [/Existing Home Sales/i, "기존주택 판매"], [/New Home Sales/i, "신규주택 판매"], [/Core Retail Sales/i, "근원 소매판매"], [/Export Prices|Import Prices/i, "수출입 물가"]);
 const FLAG = { US: "🇺🇸", KR: "🇰🇷", CN: "🇨🇳", JP: "🇯🇵", EU: "🇪🇺", DE: "🇩🇪", FR: "🇫🇷", GB: "🇬🇧" };
 const MON = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
 function EconCalendar() {
@@ -582,17 +575,17 @@ function EconCalendar() {
   const days = [...new Set(list.map(e => dkey(e.ts)))];
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-      <div className="font-semibold mb-1">경제 캘린더 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">한국시간 · 결과/예측/이전</span></div>
+      <div className="font-semibold mb-1">경제 캘린더 <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 ml-1">한국시간 · 실제치/예상치/이전치</span></div>
       <div className="flex gap-2 overflow-x-auto pb-1 mt-2">{RANGES.map(([k, n]) => <button key={k} onClick={() => setRange(k)} className={pill(range === k)}>{n}</button>)}</div>
       <div className="flex flex-wrap items-center gap-2 mt-2">
         {[[3, "★★★"], [2, "★★"], [1, "★"]].map(([k, n]) => <button key={k} onClick={() => setStars(p => ({ ...p, [k]: !p[k] }))} className={pill(!!stars[k])}>{n}</button>)}
         <span className="text-slate-700">|</span>
-        {[["all", "전체"], ["KR", "🇰🇷 한국"], ["US", "🇺🇸 미국"], ["CN", "🇨🇳 중국"], ["JP", "🇯🇵 일본"], ["EU", "🇪🇺 유럽"]].map(([k, n]) => <button key={k} onClick={() => setCtry(k)} className={pill(ctry === k)}>{n}</button>)}
+        {[["all", "전체"], ["KR", "🇰🇷 한국"], ["US", "🇺🇸 미국"]].map(([k, n]) => <button key={k} onClick={() => setCtry(k)} className={pill(ctry === k)}>{n}</button>)}
       </div>
       {err && <div className="text-sm text-amber-400 mt-3">{err}</div>}
       {!err && !d && <div className="text-sm text-slate-500 mt-3">불러오는 중…</div>}
       {next && <div className="mt-3 rounded-full text-center text-xs py-1.5" style={{ background: "#9f2a2a", color: "#fff" }}><b>다음 일정까지</b> <span style={{ opacity: 0.85 }}>{mins >= 60 ? Math.floor(mins / 60) + "시간 " : ""}{mins % 60}분 남음</span></div>}
-      {d && list.length === 0 && <div className="text-sm text-slate-400 mt-4">조건에 맞는 일정이 없어요.{d.staticFor && d.staticFor.length ? " (직접 넣은 공식 일정은 STATIC_EVENTS 범위까지예요)" : ""}</div>}
+      {d && list.length === 0 && <div className="text-sm text-slate-400 mt-4">조건에 맞는 일정이 없어요.{d.staticFor && d.staticFor.length ? " (직접 넣은 공식 일정은 한국은 2027년 1월 14일까지, 미국은 2026년 12월까지예요)" : ""}</div>}
       {days.map(k => (
         <div key={k} className="mt-4">
           <div className="text-base font-bold mb-1">{dh(k)}</div>
@@ -603,12 +596,12 @@ function EconCalendar() {
                 <div className="text-sm text-slate-300">{e.tbd ? "시각 미정" : tl(e.ts)}</div>
                 <div className="text-base font-semibold">{ko(e.title)}{ko(e.title) !== e.title && <span className="text-slate-600 text-xs font-normal ml-1">{e.title}</span>}</div>
                 <div className="flex flex-wrap gap-x-5 gap-y-0.5 text-xs text-slate-500 mt-1 tabular-nums">
-                  <span>결과: <span className="text-slate-100">{v(e.actual)}</span></span><span>예측: <span className="text-slate-300">{v(e.forecast)}</span></span><span>이전: <span className="text-slate-300">{v(e.previous)}</span></span>
+                  <span>실제치: <span className="text-slate-100 font-semibold">{v(e.actual)}</span></span><span>예상치: <span className="text-slate-300">{v(e.forecast)}</span></span><span>이전치: <span className="text-slate-300">{v(e.previous)}</span></span>
                 </div>
               </div>
             </div>))}
         </div>))}
-      {d && <div className="text-[11px] text-slate-600 mt-3">출처: {d.source}{d.staticFor && d.staticFor.length ? " + 공식 발표 일정(" + d.staticFor.map(c => c === "KR" ? "국가데이터처·한국은행" : "BLS·BEA·연준").join(", ") + ", 결과값 없음)" : ""}{d.errors && d.errors.length ? " · " + d.errors.join(" / ") : ""}. 발표 시각과 수치는 지연되거나 바뀔 수 있어요.</div>}
+      {d && <div className="text-[11px] text-slate-600 mt-3">출처: {d.source}{d.staticFor && d.staticFor.length ? " + 공식 발표 일정(" + d.staticFor.map(c => c === "KR" ? "국가데이터처·한국은행" : "BLS·BEA·연준").join(", ") + ", 실제치 없음)" : ""}{d.errors && d.errors.length ? " · " + d.errors.join(" / ") : ""}. 발표 시각과 수치는 지연되거나 바뀔 수 있어요.</div>}
     </div>
   );
 }
@@ -714,6 +707,16 @@ function KospiFutPanel({ quotes }) {
   );
 }
 
+class Boundary extends React.Component {
+  constructor(p) { super(p); this.state = { err: null }; }
+  static getDerivedStateFromError(e) { return { err: e }; }
+  componentDidCatch(e) { try { console.error("패널 오류", this.props.name, e); } catch (x) {} }
+  render() {
+    if (!this.state.err) return this.props.children;
+    return <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm"><span className="text-amber-400">{this.props.name} 화면에 오류가 났어요.</span>
+      <button onClick={() => this.setState({ err: null })} className="ml-3 text-xs px-2.5 py-1 rounded-full border border-slate-700 hover:bg-slate-800">다시 시도</button></div>;
+  }
+}
 function App() {
   const [quotes, setQuotes] = useState(() => Object.fromEntries(SYMBOLS.map(s => { const h = seedHistory(s); return [s.id, { price: s.base, prev: s.prev, hist: h, live: false }]; })));
   const [flash, setFlash] = useState({});
@@ -818,7 +821,7 @@ function App() {
       </header>
       <div className="text-[11px] text-slate-500 -mt-2">{err ? err : (kisN ? "한국투자증권 " + kisN + "개 실시간 · 나머지 Yahoo Finance(일부 지연)" : "Yahoo Finance 시세(일부 종목 지연 가능, 한국 종목은 KIS 키를 넣으면 실시간)") + " · 3초 갱신 · 마지막 " + updated.toLocaleTimeString("ko-KR")}{kisWarn && <span className="text-amber-400"> · KIS 오류 {kisWarn}</span>}</div>
 
-      <BinancePanel quotes={quotes} perps={perps} hists={perpHist.current} bnStat={bnStat} />
+      <Boundary name="해외 선물"><BinancePanel quotes={quotes} perps={perps} hists={perpHist.current} bnStat={bnStat} /></Boundary>
 
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
         {GRID_IDS.map(id => SYMBOLS.find(x => x.id === id)).map(x => <QuoteCard key={x.id} s={x} q={quotes[x.id]} flash={flash[x.id] || {}} />)}
@@ -827,15 +830,15 @@ function App() {
       <Boundary name="차트"><ChartPanel quotes={quotes} perps={perps} /></Boundary>
 
       <Boundary name="경제 캘린더"><EconCalendar /></Boundary>
-      <MarketFlowsPanel />
-      <PredictCard quotes={quotes} />
-      <SimPanel />
-      <FlowsPanel />
-      <NewsList news={news} />
+      <Boundary name="투자자별 매매동향"><MarketFlowsPanel /></Boundary>
+      <Boundary name="시초가 힌트"><PredictCard quotes={quotes} /></Boundary>
+      <Boundary name="모의투자"><SimPanel /></Boundary>
+      <Boundary name="종목별 수급"><FlowsPanel /></Boundary>
+      <Boundary name="뉴스"><NewsList news={news} /></Boundary>
     </div>
   );
 }
-ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+ReactDOM.createRoot(document.getElementById("root")).render(<Boundary name="시초라이브"><App /></Boundary>);
 </script>
 <script>if ("serviceWorker" in navigator) { window.addEventListener("load", function () { navigator.serviceWorker.register("/sw.js").catch(function () {}); }); }</script>
 </body>
